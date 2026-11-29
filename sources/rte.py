@@ -8,7 +8,6 @@ RSS (RTE's stakeholder concertation platform).
 from __future__ import annotations
 
 import email.utils
-import hashlib
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
@@ -27,17 +26,10 @@ MAX_NEWS = 40
 
 
 def _source_id(url: str) -> str:
-    """One id per address. slugify() cuts at 80 characters, and RTE's addresses
-    are long and differ only at the end ("...-france-italie-en-2026-2.html" and
-    "...-2026-3.html" are two different articles), so two articles shared an id
-    and the newer overwrote the older in the monitor. A slug that would be cut
-    now ends in a short hash of the whole address segment. Short slugs keep the
-    id they always had."""
+    # RTE's addresses are long and differ only at the end; slugify() keeps ids
+    # unique when it has to cut (see core.slugify).
     last = urlparse(url).path.strip("/").split("/")[-1].removesuffix(".html")
-    full = slugify(last, max_len=400)
-    if len(full) <= 80:
-        return f"rte-{full}"
-    return f"rte-{full[:71].strip('-')}-{hashlib.sha1(last.encode('utf-8')).hexdigest()[:8]}"
+    return f"rte-{slugify(last)}"
 
 
 def discover(session):
