@@ -208,8 +208,19 @@ def looks_like_binary_text(text: str) -> bool:
 
 
 def slugify(text: str, max_len: int = 80) -> str:
-    slug = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
-    return re.sub(r"-{2,}", "-", slug)[:max_len].strip("-")
+    """A slug of at most max_len characters that is unique to `text`.
+
+    Slugs become document ids. Cutting a long one used to make two documents
+    whose addresses differ only at the end share an id, and the newer then
+    overwrote the older in the monitor (RTE, November 2026: a published entry
+    was left pointing at an unrelated article). A slug that has to be cut now
+    ends in a short hash of the whole text. Slugs that fit are unchanged, so
+    existing ids are stable."""
+    slug = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-"))
+    if len(slug) <= max_len:
+        return slug
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:max(1, max_len - 9)].strip('-')}-{digest}"
 
 
 def extract_pdf_text(pdf_bytes: bytes, max_chars: int = MAX_CONTENT_CHARS) -> str:
