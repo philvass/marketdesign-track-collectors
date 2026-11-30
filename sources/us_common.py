@@ -1,8 +1,9 @@
 """Shared vocabulary for the US adapters.
 
-The US monitor is deliberately sparse: it should carry the handful of
-decisions a European market designer would want to know about, not the
-news flow of four organisations. Two filters enforce that. This module is
+The US monitor is selective: it should carry the decisions a market designer
+would want to know about, not the news flow of the organisations it reads.
+(It was written to be very sparse; with US subscribers on the digest that
+proved too sparse, and the title filter was widened on 30 Nov 2026.) Two filters enforce that. This module is
 the first, applied to titles before anything is fetched: a candidate must
 name a market-design subject and must not be one of the recurring
 operational, corporate or study announcements. The second is TRACK's own
@@ -29,6 +30,12 @@ MARKET_DESIGN = re.compile(
     r"fast-start|uplift|congestion revenue|financial transmission right|"
     r"capacity performance|reliability must-run|rmr|"
     r"colocat|co-locat|large load|data cent|"
+    # Widened 30 Nov 2026, when the US monitor had published nothing for twelve
+    # days: these named real design items that the list above let through only
+    # by accident. The significance gate still reads each document.
+    r"backstop|resource deficiency|reliability need|"
+    r"proposes new rules|proposed rules|rule change|rule changes|rules to protect|"
+    r"commission meeting|white paper|"
     # RTO governance is market design when it decides who writes the rules;
     # PJM's 2026 reform is the case that made this necessary.
     r"governance reform|stakeholder reform|governance and stakeholder|"
@@ -51,7 +58,7 @@ NOISE = re.compile(
     r"power trends|annual report|quarterly|benefits report|survey|"
     r"press conference|webinar|registration|video|podcast|"
     r"environmental impact statement|environmental assessment|"
-    r"pipeline|natural gas|lng|hydropower|hydroelectric|dam safety|"
+    r"pipeline|natural gas|gas infrastructure|gas facilit|lng|hydropower|hydroelectric|dam safety|"
     r"oil pipeline|sunshine notice|ferc insight|highlights|"
     r"selected developers|competitive transmission|transmission project|"
     r"transmission planning|connection study|transmission readiness|"
