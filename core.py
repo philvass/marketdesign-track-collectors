@@ -136,6 +136,39 @@ def is_challenge_page(response: requests.Response) -> bool:
         response.status_code == 202 and len(response.text) < 500)
 
 
+# The same thing seen from the other end. A rendered fetch (Chrome) returns
+# whatever the browser was shown, and when that is a security check the
+# adapter extracts its few lines of text like any article. FERC's news pages
+# were read this way for a week in November 2026: the "documents" submitted
+# were Cloudflare's verification page, and the source looked healthy. A short
+# text carrying one of these phrases is a challenge, whatever fetched it.
+CHALLENGE_TEXT = re.compile(
+    r"(performing security verification|security verification|verify you are human|"
+    r"verifying you are human|checking your browser|just a moment\.\.\.|"
+    r"enable javascript and cookies to continue|needs to review the security of your connection|"
+    r"attention required! \| cloudflare|ray id:)", re.I)
+
+
+def looks_like_challenge_text(content: str) -> bool:
+    return len(content) < 4000 and bool(CHALLENGE_TEXT.search(content))
+
+
+def fetch_health(results: list[dict]) -> tuple[bool, str | None]:
+    """Whether a run that reached its sources could actually read them.
+
+    Discovery succeeding says the listing answered. It says nothing about the
+    documents, and a source whose every article fails to fetch is as blind as
+    one that is down. Half or more of the attempted fetches failing makes the
+    run a failure; fewer are reported in the note and retried next run."""
+    errors = [r for r in results if str(r.get("skip_reason") or "").startswith("fetch_error")]
+    if not errors:
+        return True, None
+    fetched = sum(1 for r in results if r.get("content_hash"))
+    first = str(errors[0]["skip_reason"])[len("fetch_error: "):][:220]
+    note = f"{len(errors)} of {len(errors) + fetched} document(s) could not be read: {first}"
+    return len(errors) < fetched, note
+
+
 def challenge_reason(response: requests.Response) -> str:
     """A one-line account of a challenge, for the source-health note."""
     if CHALLENGE_REDIRECT.search(response.text[:4000]):
@@ -647,6 +680,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise CollectorError(f"Too little source text extracted from {candidate.url}")
             if looks_like_binary_text(content):
                 raise CollectorError(f"Binary payload extracted as text from {candidate.url}")
+            if looks_like_challenge_text(content):
+                raise CollectorError(f"a security-check page was served instead of the document at {candidate.url}")
         except Exception as exc:
             results.append({
                 "candidate": asdict(candidate),
@@ -707,14 +742,15 @@ def main(argv: list[str] | None = None) -> int:
         results.append(item)
 
     submit_errors = [r for r in results if r.get("submit_error")]
+    fetch_ok, fetch_note = fetch_health(results)
     report_run(args.track_url, args.token, source=args.source,
                institution=getattr(source, "INSTITUTION", ""),
                region=getattr(source, "REGION", "EU"),
                mode=("BOOTSTRAP" if args.bootstrap_state else ("SUBMIT" if args.submit else "DRY_RUN")),
-               ok=True, discovered=len(discovered), processed=len(results),
+               ok=fetch_ok, discovered=len(discovered), processed=len(results),
                submitted=sum(1 for r in results if r.get("submitted")),
                note=(f"{len(submit_errors)} document(s) failed to submit, left for the next run: "
-                     f"{submit_errors[0]['submit_error']}" if submit_errors else None),
+                     f"{submit_errors[0]['submit_error']}" if submit_errors else fetch_note),
                collector_version=VERSION)
 
     summary = {
