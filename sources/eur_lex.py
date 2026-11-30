@@ -14,6 +14,7 @@ the deduplication.
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 from datetime import date, timedelta
 
@@ -115,17 +116,40 @@ def discover(session):
     return f"{SPARQL} (directory code 12, since {since})", list(found.values())
 
 
+_CELEX = re.compile(r"CELEX(?::|=|%3A)([0-9A-Z()]+)", re.I)
+CELLAR_DOC = "https://publications.europa.eu/resource/celex/{celex}"
+
+
 def fetch_content(session, candidate: Candidate) -> str:
-    r = get_with_retry(session, candidate.url, timeout=90)
-    soup = BeautifulSoup(r.text, "html.parser")
-    for tag in soup(["script", "style", "noscript", "nav", "header", "footer"]):
-        tag.decompose()
-    # The act text sits in the document panel; the page around it is EUR-Lex
-    # chrome (language pickers, procedure links) that would otherwise dominate.
-    body = (soup.select_one("#docHtml") or soup.select_one(".eli-container")
-            or soup.select_one("#text") or soup.select_one("#TexteOnly")
-            or soup.find("main") or soup)
-    text = html_to_text(body)
-    if len(text.strip()) < 400:
-        raise CollectorError(f"EUR-Lex page yielded no act text: {candidate.url}")
-    return text[:MAX_CONTENT_CHARS]
+    """The act's text, from the Publications Office and not from the web page.
+
+    eur-lex.europa.eu answers an automated request with HTTP 202 and an empty
+    body: the page is for browsers. For six weeks this adapter read that empty
+    page, found no text, skipped every act and reported a healthy run. CELLAR,
+    which discovery already uses, serves the same act as XHTML to any client
+    that asks for it by CELEX number; that is its machine interface. The
+    candidate keeps the EUR-Lex address, since that is the link a reader wants.
+    """
+    m = _CELEX.search(candidate.url) or _CELEX.search("CELEX:" + candidate.source_id.rsplit("-", 1)[-1].upper())
+    if not m:
+        raise CollectorError(f"No CELEX number in {candidate.url}")
+    url = CELLAR_DOC.format(celex=m.group(1))
+    last = ""
+    for accept in ("application/xhtml+xml", "text/html"):
+        try:
+            r = session.get(url, timeout=90, allow_redirects=True,
+                            headers={"Accept": accept, "Accept-Language": "eng"})
+        except Exception as exc:  # network errors are reported, not raised raw
+            last = str(exc)[:120]
+            continue
+        if r.status_code != 200 or not r.content:
+            last = f"HTTP {r.status_code}"
+            continue
+        soup = BeautifulSoup(r.content, "html.parser")
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
+        text = html_to_text(soup)
+        if len(text.strip()) >= 400:
+            return text[:MAX_CONTENT_CHARS]
+        last = "too little text"
+    raise CollectorError(f"The Publications Office returned no text for CELEX {m.group(1)} ({last}): {candidate.url}")
