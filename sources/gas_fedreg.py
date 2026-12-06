@@ -17,6 +17,12 @@ keeps what that one drops. A document is in scope when its title or abstract
 names gas and the title is not one of the recurring procedural notices
 (scoping periods, environmental reviews, information collections, changes in
 control). The text is the abstract followed by the full text from govinfo.gov.
+
+It files under the US gas monitor (REGION "GASUS", from gas_us_common), with
+that module's US noise list on top of the European one. Its ids keep the
+"gas-fedreg-" prefix from before the monitors were split, so its state
+carries over. PHMSA's pipeline-safety rules come through the same API in
+sources/gas_us_phmsa.py; the agencies differ, so the two never overlap.
 """
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ from bs4 import BeautifulSoup
 
 from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, get_with_retry,
                   extract_pdf_text, html_to_text, looks_like_pdf, slugify, MAX_CONTENT_CHARS)
-from sources.gas_common import REGION, NOISE, names_gas  # noqa: F401
+from sources.gas_us_common import REGION, NOISE, names_gas  # noqa: F401
 
 INSTITUTION = "US Federal Register (FERC and DOE, natural gas)"
 DOCUMENT_TYPE = "REGULATOR"
