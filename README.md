@@ -473,3 +473,66 @@ the French economy ministry, Czech SSHR, S&P Global.
 | `oil-pl-gov` | Polish Ministry of Energy, oil | GOVERNMENT | OIL | Polish Ministry of Energy, oil — compulsory fuel stocks, the biofuel |
 | `oil-se-gov` | Swedish Government Offices (Energy), oil | GOVERNMENT | OIL | Swedish Government Offices, oil — the reduction obligation on petrol and |
 | `oil-si-gov` | Ministry of Infrastructure and Energy (Slovenia), oil | GOVERNMENT | OIL | Slovenian Ministry of Infrastructure and Energy, oil — the regulated |
+
+## Oil, metals and agriculture in the United States (December 2026)
+
+Twelve adapters beside the five that existed (`metals-fedreg`, `agri-fedreg`,
+`oil-doe`, `oil-epa-rfs`, `oil-ofac`). Same access rule as above: robots.txt
+was read for every host, and a host that answers a challenge or a 403 is
+listed below and left alone. None uses the rendered browser.
+
+No two adapters yield the same document. For the Federal Register this is
+decided on the document number: each new adapter asks the API which of its
+agencies' documents an older adapter already takes and drops them
+(`sources/commodities_common_us.py` lists who reads what). Presidential
+documents are read once, from the White House feed, days before the Federal
+Register prints them; `metals-fedreg` therefore no longer yields them. The
+White House and USTR listings are each read by more than one adapter, and
+every item is filed under one monitor only (`sector_of`).
+
+Agriculture is bulk commodities only (grains, oilseeds, sugar, dairy, cotton,
+livestock, fertiliser, biofuel feedstocks): titles only about wine, spirits,
+fruit, vegetables, fish or tobacco are dropped by the new adapters.
+
+| Key | Institution | Type | Monitor | Summary |
+|---|---|---|---|---|
+| `oil-interior` | US Department of the Interior (BOEM, BLM, ONRR) | REGULATOR | OIL | Federal Register: offshore and onshore lease sales, leasing rules, royalties, rentals, valuation. |
+| `oil-phmsa` | US PHMSA | REGULATOR | OIL | Federal Register: rules for hazardous-liquid (crude and products) pipelines. |
+| `oil-whitehouse` | The White House | GOVERNMENT | OIL | Presidential actions on oil: sanctions, fuel taxes, reserves, production. |
+| `metals-ita` | US International Trade Administration | REGULATOR | METALS | Federal Register: anti-dumping and countervailing duty orders, final determinations and new investigations on metals; casework dropped. |
+| `metals-usitc` | US International Trade Commission | REGULATOR | METALS | News releases: final injury determinations and safeguards on metals. |
+| `metals-ustr` | US Trade Representative | GOVERNMENT | METALS | Press releases: Section 301 actions, tariff changes, critical-minerals agreements. |
+| `metals-whitehouse` | The White House | GOVERNMENT | METALS | Presidential actions: Section 232 proclamations, critical-minerals orders. |
+| `agri-fedreg-trade` | US Federal Register (USTR, ITA, USDA offices, Treasury) | REGULATOR | AGRI | Section 301 actions and trade remedies on farm commodities and fertiliser, biofuel feedstock rules, the 45Z clean fuel credit. |
+| `agri-rma` | USDA Risk Management Agency | REGULATOR | AGRI | Manager's and Product Management Bulletins: crop-insurance policy changes. |
+| `agri-fsa` | USDA Farm Service Agency | REGULATOR | AGRI | National news releases: payment rates, loan rates, new programmes. |
+| `agri-ustr` | US Trade Representative | GOVERNMENT | AGRI | Press releases: trade actions and quotas on farm commodities. |
+| `agri-whitehouse` | The White House | GOVERNMENT | AGRI | Presidential actions: duties and quotas on beef, dairy, sugar, fertiliser. |
+
+Already covered by the older adapters, so nothing was added: BIS export
+controls and Section 232 inclusions, USTR Federal Register notices, the USGS
+and Energy critical-minerals lists (`metals-fedreg`); FSA, CCC, AMS, RMA and
+FAS rules (`agri-fedreg`); Strategic Petroleum Reserve rules and
+announcements (`oil-doe`); renewable fuel volumes (`oil-epa-rfs`).
+
+Not covered, with the reason:
+
+- **commerce.gov** (Commerce Department news): Cloudflare challenge, HTTP 403,
+  on every path including robots.txt. Its rules reach us through the Federal
+  Register.
+- **usda.gov** (department press releases): HTTP 403 "Access Denied" to an
+  automated reader. The agency sites (FSA, RMA) are open and are read.
+- **bsee.gov** (offshore safety bureau news): HTTP 403.
+- **State Department sanctions**: open, but not clean. Its Federal Register
+  notices list single designated persons under a generic title, months after
+  the action; the oil sanctions rules themselves come from OFAC and the
+  White House.
+- **USITC Federal Register notices**: no abstract, and titles that do not say
+  whether a determination is preliminary, final or a sunset review. Its news
+  releases are read instead.
+- **EIA**: statistics, not rules.
+- Open but left out as too thin for a monitor of rules: the AMS and FAS news
+  pages (grants, speciality-crop standards, export sales figures; their rules
+  are in the Federal Register), Interior, BLM and BOEM press releases (the
+  lease sales they announce are called in the Federal Register), PHMSA's
+  newsroom, the BIS and USGS news pages, USITC releases on farm products.
