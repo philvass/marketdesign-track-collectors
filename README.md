@@ -366,3 +366,63 @@ access-check page.
 | `agri-fedreg` | US Federal Register (agriculture: USDA AMS, FSA, CCC, RMA, FAS) | AGRI | US Federal Register — USDA commodity, marketing and insurance rules, and |
 | `agri-wto` | WTO (agriculture) | AGRI | WTO — agriculture: export restrictions, domestic support and market access |
 | `agri-eurlex` | EUR-Lex (agriculture) | AGRI | EUR-Lex — EU acts on agricultural markets as published in the Official |
+
+## Gas across Europe (December 2026)
+
+Gas counterparts of the national regulators the fleet already reads for
+electricity, plus gas transmission operators, market-area managers and gas
+exchanges. Each reads the same site as its electricity sibling with a gas
+filter, and prefixes its ids with `gas-<key>-`.
+
+`gas-anre` is written but NOT in the workflow: anre.ro serves its certificate
+without the intermediate, and the electricity `anre` adapter has failed on
+every CI run for the same reason. Both need a CA bundle that carries the
+certSIGN intermediate.
+
+Not reachable by an automated reader: Energiavirasto (FI), VERT (LT), the
+German energy ministry, National Gas Transmission (GB), GAZ-SYSTEM (PL).
+No separable gas rule stream: CWaPE, the French and Italian ministries,
+NaTran, Teréga, Enagás GTS, AGGM, Gas Connect Austria, PRISMA.
+
+| Key | Institution | Type | Summary |
+|---|---|---|---|
+| `gas-acm` | ACM | REGULATOR | ACM, gas — Dutch regulator, the gas counterpart of sources/acm.py. |
+| `gas-agen-rs` | Agencija za energijo (Slovenia) | REGULATOR | Agencija za energijo, gas — the Slovenian regulator, the gas counterpart of |
+| `gas-anre` | ANRE (Romania) | REGULATOR | ANRE, gas — the Romanian regulator, the gas counterpart of sources/anre.py. |
+| `gas-arera` | ARERA | REGULATOR | ARERA, gas — Italian regulator, the gas counterpart of sources/arera.py. |
+| `gas-bfe` | Swiss Federal Office of Energy (BFE) | REGULATOR | Swiss Federal Office of Energy (BFE/SFOE), gas — the gas counterpart of |
+| `gas-brugel` | Brugel | REGULATOR | Brugel, gas — Brussels-Capital regulator, the gas counterpart of |
+| `gas-cnmc` | CNMC | REGULATOR | CNMC, gas — Spanish regulator, the gas counterpart of sources/cnmc.py. |
+| `gas-creg` | CREG | REGULATOR | CREG, gas — Belgian federal regulator, the gas counterpart of sources/creg.py. |
+| `gas-cru` | CRU (Commission for Regulation of Utilities) | REGULATOR | CRU, gas — Irish regulator, the gas counterpart of sources/cru.py. |
+| `gas-desnz` | Department for Energy Security and Net Zero (DESNZ) | GOVERNMENT | DESNZ, gas — the UK Department for Energy Security and Net Zero, the gas |
+| `gas-econtrol` | E-Control | REGULATOR | E-Control, gas — the Austrian regulator, the gas counterpart of |
+| `gas-eex` | EEX (gas) | MARKET_OPERATOR | EEX, gas — the European Energy Exchange's natural gas, LNG and hydrogen |
+| `gas-ei` | Energimarknadsinspektionen (Ei) | REGULATOR | Energimarknadsinspektionen (Ei), gas — the Swedish energy markets |
+| `gas-energinet` | Energinet (gas) | TSO | Energinet, gas — the Danish gas transmission operator; the gas counterpart |
+| `gas-energy-community` | Energy Community Secretariat | REGULATOR | Energy Community Secretariat, gas — the gas counterpart of |
+| `gas-erse` | ERSE | REGULATOR | ERSE, gas — Portuguese regulator, the gas counterpart of sources/erse.py. |
+| `gas-eru` | ERÚ (Energetický regulační úřad) | REGULATOR | ERÚ, gas — the Czech regulator, the gas counterpart of sources/eru.py. |
+| `gas-fluxys` | Fluxys | TSO | Fluxys — Belgian gas transmission, storage and LNG terminal operator, with |
+| `gas-forsyningstilsynet` | Forsyningstilsynet | REGULATOR | Forsyningstilsynet, gas — the Danish Utility Regulator, the gas counterpart |
+| `gas-gts` | Gasunie Transport Services (GTS) | TSO | Gasunie Transport Services (GTS) — the Dutch gas transmission operator. |
+| `gas-gud` | Gasunie Deutschland | TSO | Gasunie Deutschland — a German gas transmission operator (north-west |
+| `gas-hera` | HERA (Croatia) | REGULATOR | HERA, gas — the Croatian regulator, the gas counterpart of sources/hera.py. |
+| `gas-ice-endex` | ICE Endex | MARKET_OPERATOR | ICE Endex — the exchange for the Dutch TTF, Belgian ZTP and other |
+| `gas-ilr` | ILR (Institut Luxembourgeois de Régulation) | REGULATOR | ILR, gas — Luxembourg regulator, the gas counterpart of sources/ilr.py. |
+| `gas-kevr` | KEVR (Bulgaria) | REGULATOR | KEVR (EWRC), gas — the Bulgarian regulator, the gas counterpart of |
+| `gas-konkurentsiamet` | Konkurentsiamet (Estonian Competition Authority) | REGULATOR | Konkurentsiamet, gas — the Estonian Competition Authority, which is also |
+| `gas-mekh` | MEKH (Hungarian Energy and Public Utility Regulatory Authority) | REGULATOR | MEKH, gas — the Hungarian regulator, the gas counterpart of sources/mekh.py. |
+| `gas-mibgas` | MIBGAS | MARKET_OPERATOR | MIBGAS — the Iberian gas exchange (Mercado Ibérico del Gas), operator of |
+| `gas-miteco` | MITECO (Spanish Ministry for the Ecological Transition) | GOVERNMENT | MITECO, gas — the Spanish Ministry for the Ecological Transition, the gas |
+| `gas-nl-gov` | Dutch Ministry of Economic Affairs and Climate (EZK/KGG) | GOVERNMENT | Dutch government, gas — the ministry responsible for energy, on |
+| `gas-ofgem` | Ofgem | REGULATOR | Ofgem, gas — GB regulator, the gas counterpart of sources/ofgem.py. |
+| `gas-pl-gov` | Polish Ministry of Energy | GOVERNMENT | Polish Ministry of Energy, gas — the gas counterpart of sources/pl_gov.py. |
+| `gas-raaey` | RAAEY (Greek Regulatory Authority for Energy) | REGULATOR | RAAEY, gas — Greek regulator, the gas counterpart of sources/raaey.py. |
+| `gas-snam` | Snam | TSO | Snam — the Italian gas transmission operator (Snam Rete Gas), with its |
+| `gas-sprk` | SPRK (Latvian Public Utilities Commission) | REGULATOR | SPRK, gas — Sabiedrisko pakalpojumu regulēšanas komisija, the Latvian |
+| `gas-the` | Trading Hub Europe (THE) | TSO | Trading Hub Europe (THE) — the German gas market-area manager. |
+| `gas-ure` | URE | REGULATOR | URE, gas — the Polish regulator, the gas counterpart of sources/ure.py. |
+| `gas-uregni` | Utility Regulator (Northern Ireland) | REGULATOR | Utility Regulator, gas — Northern Ireland, the gas counterpart of |
+| `gas-urso` | ÚRSO (Úrad pre reguláciu sieťových odvetví) | REGULATOR | ÚRSO, gas — the Slovak regulator, the gas counterpart of sources/urso.py. |
+| `gas-vreg` | VREG / Vlaamse Nutsregulator | REGULATOR | VREG / Vlaamse Nutsregulator, gas — Flemish regulator, the gas counterpart |
