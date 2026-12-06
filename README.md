@@ -563,7 +563,7 @@ fruit, vegetables, fish or tobacco are dropped by the new adapters.
 | `oil-phmsa` | US PHMSA | REGULATOR | OIL | Federal Register: rules for hazardous-liquid (crude and products) pipelines. |
 | `oil-whitehouse` | The White House | GOVERNMENT | OIL | Presidential actions on oil: sanctions, fuel taxes, reserves, production. |
 | `metals-ita` | US International Trade Administration | REGULATOR | METALS | Federal Register: anti-dumping and countervailing duty orders, final determinations and new investigations on metals; casework dropped. |
-| `metals-usitc` | US International Trade Commission | REGULATOR | METALS | News releases: final injury determinations and safeguards on metals. |
+| `metals-usitc` | US International Trade Commission | REGULATOR | METALS | **Not scheduled.** usitc.gov answers the CI runners with 403 (6 Dec 2026), so the adapter is kept but left out of the workflow; final injury determinations are not covered. |
 | `metals-ustr` | US Trade Representative | GOVERNMENT | METALS | Press releases: Section 301 actions, tariff changes, critical-minerals agreements. |
 | `metals-whitehouse` | The White House | GOVERNMENT | METALS | Presidential actions: Section 232 proclamations, critical-minerals orders. |
 | `agri-fedreg-trade` | US Federal Register (USTR, ITA, USDA offices, Treasury) | REGULATOR | AGRI | Section 301 actions and trade remedies on farm commodities and fertiliser, biofuel feedstock rules, the 45Z clean fuel credit. |
