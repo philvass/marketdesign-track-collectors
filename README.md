@@ -339,7 +339,7 @@ access-check page.
 | `gas-entsog` | ENTSOG | GAS | ENTSOG — the European Network of Transmission System Operators for Gas. |
 | `gas-acer` | ACER | GAS | ACER, gas — the gas counterpart of sources/acer.py. |
 | `gas-eur-lex` | EUR-Lex | GAS | EUR-Lex, gas — EU legislation on gas markets, counterpart of sources/eur_lex.py. |
-| `gas-fedreg` | US Federal Register (FERC and DOE, natural gas) | GAS | US Federal Register — FERC natural-gas rules and DOE LNG export notices. |
+| `gas-fedreg` | US Federal Register (FERC and DOE, natural gas) | GASUS | US Federal Register — FERC natural-gas rules and DOE LNG export notices. Moved to the US gas monitor, see "US gas" below. |
 | `gas-bnetza` | BNetzA | GAS | BNetzA, gas — the gas ruling chambers, counterpart of sources/bnetza.py. |
 | `gas-cre` | CRE | GAS | CRE, gas — French regulator, the gas counterpart of sources/cre.py. |
 | `gas-unc` | Joint Office of Gas Transporters | GAS | Joint Office of Gas Transporters — Uniform Network Code modifications (GB). |
@@ -426,6 +426,69 @@ NaTran, Teréga, Enagás GTS, AGGM, Gas Connect Austria, PRISMA.
 | `gas-uregni` | Utility Regulator (Northern Ireland) | REGULATOR | Utility Regulator, gas — Northern Ireland, the gas counterpart of |
 | `gas-urso` | ÚRSO (Úrad pre reguláciu sieťových odvetví) | REGULATOR | ÚRSO, gas — the Slovak regulator, the gas counterpart of sources/urso.py. |
 | `gas-vreg` | VREG / Vlaamse Nutsregulator | REGULATOR | VREG / Vlaamse Nutsregulator, gas — Flemish regulator, the gas counterpart |
+
+## US gas (December 2026)
+
+The US gas market has its own monitor, separate from the European one. Its
+adapters declare `REGION = "GASUS"` (from `sources/gas_us_common.py`) and
+prefix their ids with `gas-us-`. `gas-fedreg`, the first US gas source, moved
+to it and keeps its ids.
+
+The filter is the European gas vocabulary plus a US noise list, because a US
+docket is mostly case work: one pipeline's certificate, one small utility's
+rate filing, an information-collection renewal, a scoping notice, a change in
+control, a blanket export authorisation. None of that is a rule, and it is
+dropped on the title before anything is fetched.
+
+Access rule, stricter than for the electricity fleet: only sources that
+permit automated reading. A site that answers an honest client with a bot
+challenge, a 403 or a login, or that disallows it in robots.txt, is not
+worked around and is listed below. None of these adapters uses the rendered
+browser.
+
+| Key | Institution | Type | What it reads |
+|---|---|---|---|
+| `gas-fedreg` | US Federal Register (FERC and DOE, natural gas) | REGULATOR | Federal Register API: FERC final and proposed rules that name natural gas (NAESB standards, blanket certificates, LNG plants), FERC gas policy statements and notices of inquiry, DOE notices on gas exports. Text from govinfo.gov. |
+| `gas-us-phmsa` | PHMSA | REGULATOR | Federal Register API by agency: gas pipeline and LNG safety rules, proposed rules and advisory bulletins. Hazardous-materials transport, information collections, committee meetings, special permits and single-standard updates dropped. |
+| `gas-us-doe` | US DOE (gas import and export authorisations) | REGULATOR | energy.gov table of every DOE gas order issued in the year, with the order PDF: orders on exports to non-free-trade-agreement countries, rehearing orders, policy. Blanket and free-trade-agreement authorisations (granted without review) dropped. Plus newsroom releases that name gas or LNG. |
+| `gas-us-naesb` | NAESB, Wholesale Gas Quadrant | MARKET_OPERATOR | naesb.org "What's Hot" and press releases: requests for formal comments on gas standards, ratifications, new versions, reports to FERC (PDF and Word). The standards themselves are behind the member login and are not requested. |
+| `gas-us-cftc` | CFTC industry filings, natural gas | REGULATOR | The CFTC's public tables of exchange rule and product filings (NYMEX, ICE Futures U.S., Nodal), gas only: the mirror of `cmdty-cftc-filings`, which leaves gas out. Incentive programmes and natural-gas liquids dropped. Quiet most weeks. |
+| `gas-us-rrc` | Railroad Commission of Texas | REGULATOR | The commission's Proposed Rules table: 16 TAC chapter 7 (gas utilities), chapter 8 (pipeline safety) and the gas-supply rules of chapter 3, one candidate at proposal and one at adoption, with the rule PDF. Short page, mostly quiet. |
+| `gas-us-cpuc` | California PUC | REGULATOR | The Long-Term Gas Planning Rulemaking page (R.24-09-012): decisions, scoping memos and rulings as dated links to docs.cpuc.ca.gov. Plus news releases that name gas and are not a rate case. |
+| `gas-us-cer` | Canada Energy Regulator | REGULATOR | "What's New" list, for the cross-border gas system: tolls and tariffs, gas and LNG export licences, regulations, the regulatory framework, consultations. Statistics, audits, enforcement against one company, electricity and oil pipelines dropped. |
+
+Not covered, and why:
+
+- **FERC news releases and orders on ferc.gov** — every page except
+  robots.txt answers a plain client with a Cloudflare challenge (HTTP 403,
+  "Just a moment..."). The electricity `ferc` adapter passes it with the
+  rendered browser; this monitor does not. What FERC decides at rule level
+  still arrives, through the Federal Register (`gas-fedreg`).
+- **FERC eLibrary** (elibrary.ferc.gov) — its search answers a plain client,
+  but it is the undocumented back end of a web application, and FERC states
+  no policy for it (no robots.txt). It was sampled once and not used: over
+  six weeks every one of 590 gas issuances was case-level (certificate,
+  rate and pre-filing dockets), none in a rulemaking or policy docket. The
+  rule-level issuances are the ones the Federal Register carries.
+- **EIA** — statistics, not rules.
+- **CFTC's own rules** — already read by `cmdty-fedreg` and `cmdty-cftc`
+  for the commodities monitor; they are almost never specific to gas.
+- **New York PSC** — the gas planning proceeding (case 20-G-0131) and the
+  other gas cases live in the DMM case-management application
+  (documents.dps.ny.gov), which is session-driven; dps.ny.gov's press
+  releases had no rule-level gas item in six pages, only rate cases.
+- **Pennsylvania PUC** — puc.pa.gov did not answer at all from a European
+  address (connection timeout, like puc.texas.gov; untested from CI), and
+  the Pennsylvania Bulletin, the register route, disallows every agent in
+  robots.txt.
+- **Texas Register** — behind a CAPTCHA since October 2026, as noted for
+  `texas-register`; the Railroad Commission's own page is read instead.
+- **CPUC docket cards** — the Oracle APEX application is session-driven
+  (see "CPUC decisions" above); only the staff-curated rulemaking page is
+  read, so a gas rulemaking other than R.24-09-012 needs adding by hand to
+  `PROCEEDINGS` in `sources/gas_us_cpuc.py`.
+- **CER REGDOCS** — a search application; decisions are picked up when the
+  CER announces them.
 
 ## Oil, metals and agriculture across Europe (December 2026)
 
