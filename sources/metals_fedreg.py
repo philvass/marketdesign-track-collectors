@@ -7,9 +7,9 @@ Three reads, deduplicated on document number:
 
   1. everything from the Bureau of Industry and Security, the US Trade
      Representative and the Executive Office of the President — Section 232
-     inclusions and procedures, export controls, Section 301 actions and the
+     inclusions and procedures, export controls and Section 301 actions (the
      presidential proclamations that set the steel, aluminium and copper
-     tariffs;
+     tariffs are left to metals_whitehouse, which has them days earlier);
   2. Commerce Department documents mentioning Section 232;
   3. any agency's documents mentioning critical minerals (Interior's
      critical-minerals list, Energy, Defense).
@@ -66,6 +66,10 @@ def discover(session):
             continue
         seen += len(results)
         for item in results:
+            # Proclamations and orders are read at the source, days earlier,
+            # by metals_whitehouse; yielding them here too would send each twice.
+            if item.get("type") == "Presidential Document":
+                continue
             c = fedreg_candidate("metals-fr", item)
             if c and not is_out_of_scope(c):
                 found.setdefault(c.source_id, c)
