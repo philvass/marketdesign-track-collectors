@@ -426,3 +426,50 @@ NaTran, Teréga, Enagás GTS, AGGM, Gas Connect Austria, PRISMA.
 | `gas-uregni` | Utility Regulator (Northern Ireland) | REGULATOR | Utility Regulator, gas — Northern Ireland, the gas counterpart of |
 | `gas-urso` | ÚRSO (Úrad pre reguláciu sieťových odvetví) | REGULATOR | ÚRSO, gas — the Slovak regulator, the gas counterpart of sources/urso.py. |
 | `gas-vreg` | VREG / Vlaamse Nutsregulator | REGULATOR | VREG / Vlaamse Nutsregulator, gas — Flemish regulator, the gas counterpart |
+
+## Oil, metals and agriculture across Europe (December 2026)
+
+National and UK sources for the three other commodity monitors. Access rule
+for all of them: a site that answers an automated reader with a challenge, a
+403, or a robots.txt disallow is left alone and listed as not covered; none
+of these adapters uses the rendered browser.
+
+Expect quiet runs: outside gas, European commodity rules are mostly made at
+EU level, which the first adapters already read. `oil-hr-gov`, `oil-fr-gov`
+and `agri-dgenv` found nothing on the day they were written and were
+confirmed only on older pages.
+
+Not covered because they refuse automated readers: OPEC, the Council of the
+EU, LME, Euronext, the Norwegian Offshore Directorate and ministry, the
+Finnish government sites, the German economy and agriculture ministries,
+the French economy ministry, Czech SSHR, S&P Global.
+
+| Key | Institution | Type | Monitor | Summary |
+|---|---|---|---|---|
+| `agri-ble` | BLE (Bundesanstalt für Landwirtschaft und Ernährung) | REGULATOR | AGRI | BLE — Bundesanstalt für Landwirtschaft und Ernährung (Germany). |
+| `agri-blw` | BLW (Swiss Federal Office for Agriculture) | REGULATOR | AGRI | BLW — Bundesamt für Landwirtschaft (Swiss Federal Office for Agriculture). |
+| `agri-defra` | UK Defra | GOVERNMENT | AGRI | UK Defra — Department for Environment, Food and Rural Affairs: farm |
+| `agri-dgenv` | European Commission (DG ENV) | REGULATOR | AGRI | European Commission DG ENV — the EU deforestation regulation (EUDR). |
+| `agri-rpa` | UK Rural Payments Agency | REGULATOR | AGRI | UK Rural Payments Agency — tariff-rate quota notices and import licensing. |
+| `agri-tra` | UK Trade Remedies Authority | REGULATOR | AGRI | UK Trade Remedies Authority — duties on biodiesel and farm commodities. |
+| `metals-dbt` | UK Department for Business and Trade | GOVERNMENT | METALS | UK Department for Business and Trade — steel measures, trade remedies |
+| `metals-dggrow` | European Commission (DG GROW) | REGULATOR | METALS | European Commission DG GROW — critical raw materials, steel and metals. |
+| `metals-dmf` | Norwegian Directorate of Mining (DMF) | REGULATOR | METALS | Norwegian Directorate of Mining (Direktoratet for mineralforvaltning, DMF). |
+| `metals-fastmarkets` | Fastmarkets (price-reporting agency) | MARKET_OPERATOR | METALS | Fastmarkets — pricing notices for metals and battery raw materials. |
+| `metals-lbma` | LBMA (London Bullion Market Association) | MARKET_OPERATOR | METALS | LBMA — London Bullion Market Association: Good Delivery, responsible |
+| `metals-lppm` | LPPM (London Platinum and Palladium Market) | MARKET_OPERATOR | METALS | LPPM — London Platinum and Palladium Market: Good Delivery, sponge |
+| `metals-mimit` | MIMIT (Italian Ministry of Enterprises and Made in Italy) | GOVERNMENT | METALS | MIMIT — the Italian Ministry of Enterprises and Made in Italy: critical |
+| `metals-tra` | UK Trade Remedies Authority | REGULATOR | METALS | UK Trade Remedies Authority — anti-dumping, countervailing and safeguard |
+| `metals-ukcbam` | HM Revenue and Customs / HM Treasury (UK CBAM) | GOVERNMENT | METALS | UK carbon border adjustment mechanism — HM Revenue and Customs and |
+| `oil-at-gov` | Austrian Federal Ministry of Economy, Energy and Tourism (BMWET), oil | GOVERNMENT | OIL | Austrian Federal Ministry of Economy, Energy and Tourism (BMWET), oil — |
+| `oil-desnz` | Department for Energy Security and Net Zero (DESNZ), oil | GOVERNMENT | OIL | UK DESNZ, oil — compulsory oil stocking, downstream fuel resilience, road |
+| `oil-dft` | UK Department for Transport (fuel mandates) | GOVERNMENT | OIL | UK Department for Transport — the fuel mandates: Renewable Transport Fuel |
+| `oil-energimyndigheten` | Energimyndigheten (Swedish Energy Agency) | REGULATOR | OIL | Energimyndigheten — the Swedish Energy Agency: the reduction obligation |
+| `oil-fr-gov` | French Ministry for Energy (DGEC), oil | GOVERNMENT | OIL | French energy ministry (DGEC), oil — public consultations on draft decrees |
+| `oil-hr-gov` | Ministry of Economy (Croatia), oil | GOVERNMENT | OIL | Croatian Ministry of Economy, oil — the government's caps on motor-fuel |
+| `oil-hu-gov` | Hungarian Ministry of Economy and Energy, oil | GOVERNMENT | OIL | Hungarian Ministry of Economy and Energy, oil — the strategic oil stocks, |
+| `oil-nea` | NEa (Dutch Emissions Authority) | REGULATOR | OIL | NEa — the Dutch Emissions Authority: the renewable energy obligation for |
+| `oil-nsta` | North Sea Transition Authority (NSTA) | REGULATOR | OIL | North Sea Transition Authority (NSTA) — the UK's upstream oil and gas |
+| `oil-pl-gov` | Polish Ministry of Energy, oil | GOVERNMENT | OIL | Polish Ministry of Energy, oil — compulsory fuel stocks, the biofuel |
+| `oil-se-gov` | Swedish Government Offices (Energy), oil | GOVERNMENT | OIL | Swedish Government Offices, oil — the reduction obligation on petrol and |
+| `oil-si-gov` | Ministry of Infrastructure and Energy (Slovenia), oil | GOVERNMENT | OIL | Slovenian Ministry of Infrastructure and Energy, oil — the regulated |
