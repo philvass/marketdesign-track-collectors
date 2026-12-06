@@ -316,3 +316,53 @@ discovered documents as already handled.
 - Variable `TRACK_INGEST_URL` — TRACK ingest endpoint (default in core.py).
 - Variable `TRACK_AUTOMATION_ENABLED` — must be exactly `true` for scheduled runs.
 - Secret `TRACK_INGEST_TOKEN` — optional bearer token if ingestion is protected.
+
+## Commodity monitors (December 2026)
+
+Gas, oil, metals and agriculture each have their own monitor on the site. An
+adapter declares the monitor in `REGION`. The cross-commodity adapters
+(financial regulators and exchanges) declare `COMMODITIES`, and TRACK's
+commodity gate files each document under the sector it is about. Source ids
+carry the sector prefix so they cannot collide with the electricity adapters
+that read the same institutions.
+
+Not reachable by an automated reader when these were written, so not covered:
+OPEC, the EU Council, the London Metal Exchange, CME Group (its rule filings
+arrive through the CFTC filings adapter), IOSCO, Euronext, DCE and ZCE.
+
+Federal Register adapters read the document text from govinfo.gov: the
+Federal Register's own full-text links answer automated clients with an
+access-check page.
+
+| Key | Institution | Monitor | Summary |
+|---|---|---|---|
+| `gas-entsog` | ENTSOG | GAS | ENTSOG — the European Network of Transmission System Operators for Gas. |
+| `gas-acer` | ACER | GAS | ACER, gas — the gas counterpart of sources/acer.py. |
+| `gas-eur-lex` | EUR-Lex | GAS | EUR-Lex, gas — EU legislation on gas markets, counterpart of sources/eur_lex.py. |
+| `gas-fedreg` | US Federal Register (FERC and DOE, natural gas) | GAS | US Federal Register — FERC natural-gas rules and DOE LNG export notices. |
+| `gas-bnetza` | BNetzA | GAS | BNetzA, gas — the gas ruling chambers, counterpart of sources/bnetza.py. |
+| `gas-cre` | CRE | GAS | CRE, gas — French regulator, the gas counterpart of sources/cre.py. |
+| `gas-unc` | Joint Office of Gas Transporters | GAS | Joint Office of Gas Transporters — Uniform Network Code modifications (GB). |
+| `oil-ec-press` | European Commission | OIL | European Commission — press corner items on oil: sanctions packages, the |
+| `oil-iea` | IEA (International Energy Agency) | OIL | IEA — International Energy Agency: emergency stock rules and collective actions. |
+| `oil-ofac` | US Treasury OFAC | OIL | US Treasury OFAC — sanctions rules that bear on oil. |
+| `oil-doe` | US DOE | OIL | US DOE — Strategic Petroleum Reserve and petroleum rules. |
+| `oil-epa-rfs` | US EPA (Federal Register) | OIL | US EPA — Renewable Fuel Standard and fuel rules, from the Federal Register. |
+| `oil-ofsi` | UK OFSI (HM Treasury) | OIL | UK OFSI — Office of Financial Sanctions Implementation: oil price cap and |
+| `oil-eur-lex` | EUR-Lex | OIL | EUR-Lex — EU acts on oil, as published in the Official Journal. |
+| `cmdty-cftc` | CFTC (US Commodity Futures Trading Commission) | COMMODITIES | CFTC — press releases of the US Commodity Futures Trading Commission. |
+| `cmdty-fedreg` | CFTC (Federal Register) | COMMODITIES | Federal Register — rules, proposed rules and orders of the CFTC. |
+| `cmdty-cftc-filings` | CFTC industry filings (CME Group, ICE Futures U.S.) | COMMODITIES | CFTC industry filings — rule and product submissions of the US commodity |
+| `cmdty-ice-europe` | ICE Futures Europe | COMMODITIES | ICE Futures Europe — exchange circulars (Brent, gasoil, cocoa, coffee, |
+| `cmdty-ice-us` | ICE Futures U.S. | COMMODITIES | ICE Futures U.S. — exchange notices (sugar, coffee, cocoa, cotton, FCOJ, |
+| `cmdty-esma` | ESMA (European Securities and Markets Authority) | COMMODITIES | ESMA — the EU securities regulator, for the MiFID II commodity derivatives |
+| `cmdty-fca` | FCA (UK Financial Conduct Authority) | COMMODITIES | FCA — the UK Financial Conduct Authority, for the UK commodity derivatives |
+| `cmdty-shfe` | SHFE / INE (Shanghai Futures Exchange) | COMMODITIES | SHFE and INE — the Shanghai Futures Exchange and its subsidiary, the |
+| `metals-dgtaxud` | European Commission (DG TAXUD) | METALS | European Commission DG TAXUD — the Carbon Border Adjustment Mechanism. |
+| `metals-dgtrade` | European Commission (DG TRADE) | METALS | European Commission DG TRADE — trade defence and trade policy on metals. |
+| `metals-eurlex` | EUR-Lex (metals) | METALS | EUR-Lex — EU acts on metals as published in the Official Journal. |
+| `metals-fedreg` | US Federal Register (metals: BIS, USTR, President, Commerce) | METALS | US Federal Register — tariffs, export controls and critical-minerals |
+| `agri-dgagri` | European Commission (DG AGRI) | AGRI | European Commission DG AGRI — Common Agricultural Policy market measures. |
+| `agri-fedreg` | US Federal Register (agriculture: USDA AMS, FSA, CCC, RMA, FAS) | AGRI | US Federal Register — USDA commodity, marketing and insurance rules, and |
+| `agri-wto` | WTO (agriculture) | AGRI | WTO — agriculture: export restrictions, domestic support and market access |
+| `agri-eurlex` | EUR-Lex (agriculture) | AGRI | EUR-Lex — EU acts on agricultural markets as published in the Official |
