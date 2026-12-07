@@ -95,6 +95,7 @@ def parse_candidates(html: str, base_url: str) -> list[Candidate]:
 
 def discover(session: requests.Session) -> tuple[str, list[Candidate]]:
     errors: list[str] = []
+    all_down = True
     for url in (ACER_SEARCH_URL, ACER_FALLBACK_URL):
         try:
             r = get_with_retry(session, url)
@@ -102,8 +103,13 @@ def discover(session: requests.Session) -> tuple[str, list[Candidate]]:
             if candidates:
                 return r.url, candidates
             errors.append(f"{url}: no decisions parsed")
+            all_down = False
         except Exception as exc:
             errors.append(f"{url}: {exc}")
+            all_down = all_down and getattr(exc, "upstream_unavailable", False)
+    if all_down:
+        # Both listings timed out or answered 5xx: ACER is down, not changed.
+        raise UpstreamUnavailable("ACER discovery failed: " + " | ".join(errors))
     raise CollectorError("ACER discovery failed: " + " | ".join(errors))
 
 

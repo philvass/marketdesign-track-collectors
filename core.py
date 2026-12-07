@@ -201,6 +201,15 @@ def get_with_retry(session: requests.Session, url: str, timeout: int = 30,
             last = exc
             if n + 1 < attempts:
                 time.sleep(1.5 * (n + 1))
+    # A site that times out, drops the connection or answers 5xx on every
+    # attempt is down, not broken: report it as unavailable so one slow
+    # publisher does not mark the whole run red. A 4xx (403, 404) stays a
+    # failure, because it needs a decision: a changed URL or a refusal.
+    down = isinstance(last, (requests.Timeout, requests.ConnectionError)) or (
+        isinstance(last, requests.HTTPError) and last.response is not None
+        and last.response.status_code >= 500)
+    if down:
+        raise UpstreamUnavailable(f"GET failed for {url}: {last}")
     raise CollectorError(f"GET failed for {url}: {last}")
 
 
