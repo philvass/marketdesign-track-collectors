@@ -344,7 +344,7 @@ access-check page.
 | `gas-cre` | CRE | GAS | CRE, gas — French regulator, the gas counterpart of sources/cre.py. |
 | `gas-unc` | Joint Office of Gas Transporters | GAS | Joint Office of Gas Transporters — Uniform Network Code modifications (GB). |
 | `oil-ec-press` | European Commission | OIL | European Commission — press corner items on oil: sanctions packages, the |
-| `oil-iea` | IEA (International Energy Agency) | OIL | IEA — International Energy Agency: emergency stock rules and collective actions. |
+| `oil-iea` | IEA (International Energy Agency) | OIL | **Not scheduled.** iea.org answers the CI runners with 403 (every run from 6 Dec 2026), so the adapter is kept but left out of the workflow; IEA collective actions are not covered directly (member-state releases still reach the oil monitor through ministry sources). |
 | `oil-ofac` | US Treasury OFAC | OIL | US Treasury OFAC — sanctions rules that bear on oil. |
 | `oil-doe` | US DOE | OIL | US DOE — Strategic Petroleum Reserve and petroleum rules. |
 | `oil-epa-rfs` | US EPA (Federal Register) | OIL | US EPA — Renewable Fuel Standard and fuel rules, from the Federal Register. |
@@ -400,7 +400,7 @@ NaTran, Teréga, Enagás GTS, AGGM, Gas Connect Austria, PRISMA.
 | `gas-eex` | EEX (gas) | MARKET_OPERATOR | EEX, gas — the European Energy Exchange's natural gas, LNG and hydrogen |
 | `gas-ei` | Energimarknadsinspektionen (Ei) | REGULATOR | Energimarknadsinspektionen (Ei), gas — the Swedish energy markets |
 | `gas-energinet` | Energinet (gas) | TSO | Energinet, gas — the Danish gas transmission operator; the gas counterpart |
-| `gas-energy-community` | Energy Community Secretariat | REGULATOR | Energy Community Secretariat, gas — the gas counterpart of |
+| `gas-energy-community` | Energy Community Secretariat | REGULATOR | **Not scheduled.** energy-community.org answers the CI runners with 403 (every run from 6 Dec 2026), so the adapter is kept but left out of the workflow; Secretariat news on gas is not covered. |
 | `gas-erse` | ERSE | REGULATOR | ERSE, gas — Portuguese regulator, the gas counterpart of sources/erse.py. |
 | `gas-eru` | ERÚ (Energetický regulační úřad) | REGULATOR | ERÚ, gas — the Czech regulator, the gas counterpart of sources/eru.py. |
 | `gas-fluxys` | Fluxys | TSO | Fluxys — Belgian gas transmission, storage and LNG terminal operator, with |
