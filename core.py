@@ -194,7 +194,12 @@ def get_with_retry(session: requests.Session, url: str, timeout: int = 30,
                 if n + 1 < attempts:
                     time.sleep(4.0 * (n + 1))
                     continue
-                raise CollectorError(
+                # A challenge on every attempt is the publisher throttling the
+                # shared CI runner's IP: the same pages answer normally from an
+                # ordinary connection. Not ours to fix or bypass, so the source
+                # is reported unavailable (and shows on the source-health
+                # page) rather than marking the whole run red.
+                raise UpstreamUnavailable(
                     f"GET failed for {url}: bot challenge page on all {attempts} attempts")
             return r
         except requests.RequestException as exc:
@@ -203,11 +208,20 @@ def get_with_retry(session: requests.Session, url: str, timeout: int = 30,
                 time.sleep(1.5 * (n + 1))
     # A site that times out, drops the connection or answers 5xx on every
     # attempt is down, not broken: report it as unavailable so one slow
-    # publisher does not mark the whole run red. A 4xx (403, 404) stays a
-    # failure, because it needs a decision: a changed URL or a refusal.
+    # publisher does not mark the whole run red.
+    #
+    # A 403 is treated the same way. In December 2026 USDA FSA, SPP, PJM and
+    # NEMO refused the CI runner on some runs and served it on others, and all
+    # answered 200 from an ordinary connection at the same time: IP reputation
+    # on shared runners, not a decision by the publisher. A source that refuses
+    # us for good still shows as UNAVAILABLE on every run on the source-health
+    # page, which is where it gets its decision. A 404 or other 4xx stays a
+    # failure: that is a changed URL, and the adapter needs fixing.
+    status = (last.response.status_code
+              if isinstance(last, requests.HTTPError) and last.response is not None
+              else None)
     down = isinstance(last, (requests.Timeout, requests.ConnectionError)) or (
-        isinstance(last, requests.HTTPError) and last.response is not None
-        and last.response.status_code >= 500)
+        status is not None and (status >= 500 or status == 403))
     if down:
         raise UpstreamUnavailable(f"GET failed for {url}: {last}")
     raise CollectorError(f"GET failed for {url}: {last}")
