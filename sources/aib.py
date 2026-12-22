@@ -79,6 +79,8 @@ def discover(session):
 
 
 def fetch_content(session, candidate: Candidate) -> str:
+    if candidate.source_id in _BLURBS:
+        return _archive_content(session, candidate)
     r = get_with_retry(session, candidate.url, timeout=60)
     soup = BeautifulSoup(r.text, "html.parser")
 
@@ -109,3 +111,69 @@ def fetch_content(session, candidate: Candidate) -> str:
         except CollectorError:
             pass
     return text
+
+
+# ── Backfill ──────────────────────────────────────────────────────────────
+# /news pages are not kept; /events/newsarchive is one page of dated blurbs
+# ("07 August", no year), newest first, each linking to a document or page.
+# The year is read from the page's heading ("All news items up to August 7,
+# 2026") and stepped back whenever the month goes up. A blurb is the
+# document: its own text plus the text of what it links to.
+_BLURBS: dict[str, tuple[str, str | None]] = {}
+_EN_MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july",
+              "august", "september", "october", "november", "december"], 1)}
+_DAY_LINE = re.compile(r"^(\d{1,2})\s+([A-Za-z]+)$")
+
+
+def discover_archive(session, start: str, end: str):
+    r = get_with_retry(session, f"{BASE}/events/newsarchive", timeout=60)
+    soup = BeautifulSoup(r.text, "html.parser")
+    main = soup.find("main") or soup
+    m = re.search(r"up to (\w+) (\d{1,2}), (20\d\d)", main.get_text(" ", strip=True))
+    year = int(m.group(3)) if m else int(start[:4])
+    prev_month = 13
+    blocks, cur = [], None
+    # Walk the text nodes and links in document order.
+    for el in main.descendants:
+        if getattr(el, "name", None) == "a" and cur is not None and el.get("href"):
+            cur["links"].append(urljoin(BASE, el["href"]))
+        elif isinstance(el, str):
+            t = " ".join(el.split())
+            if not t:
+                continue
+            dm = _DAY_LINE.match(t)
+            mon = _EN_MONTHS.get(dm.group(2).lower()) if dm else None
+            if mon:
+                if mon > prev_month:
+                    year -= 1
+                prev_month = mon
+                cur = {"day": f"{year}-{mon:02d}-{int(dm.group(1)):02d}", "text": [], "links": []}
+                blocks.append(cur)
+            elif cur is not None:
+                cur["text"].append(t)
+    found = []
+    for b in blocks:
+        if not (start <= b["day"] <= end):
+            continue
+        text = " ".join(b["text"])
+        link = next((l for l in b["links"] if "aib-net.org" in l and "/member" not in l), None)
+        sid = f"aib-archive-{b['day']}-{slugify(text[:60])}"
+        _BLURBS[sid] = (text, link)
+        found.append(Candidate(sid, f"AIB: {text[:140]}", b["day"], link or f"{BASE}/events/newsarchive"))
+    return f"{BASE}/events/newsarchive", found
+
+
+def _archive_content(session, candidate: Candidate) -> str:
+    text, link = _BLURBS[candidate.source_id]
+    if link:
+        try:
+            r = get_with_retry(session, link, timeout=90)
+            if "pdf" in (r.headers.get("content-type") or "").lower() or link.lower().endswith(".pdf"):
+                text += "\n\n" + extract_pdf_text(r.content)
+            else:
+                page = BeautifulSoup(r.text, "html.parser")
+                body = page.find("article") or page.find("main") or page
+                text += "\n\n" + html_to_text(body)
+        except CollectorError:
+            pass
+    return text[:MAX_CONTENT_CHARS]

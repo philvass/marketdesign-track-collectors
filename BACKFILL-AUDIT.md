@@ -26,10 +26,10 @@ fetch per item for the date, L = needs a browser.
 | Energinet | probably | FacetedEnerListApi POST, `PageNumber` 2..3 (untested) | S/M | 1 / 15 |
 | PSE | yes — done | Liferay `_101_INSTANCE_<id>_cur=N&delta=20`; liferay2 returns empty 200 → retry; Polish dates; slug ids differ from RSS ids | M | ~45 / ~390 (filter hard) |
 | CRE | via sitemap | `/sitemap.xml` 6 pages; keep deliberations/consultations; fetch detail for label + date (listing paging is Cloudflare-blocked) | M | ~5 / ~140 |
-| CREG | partial | date facet `approbation_date` half-month windows (facet+page → 403) | M | 5 / 40–50 |
+| CREG | yes — done (unfiltered `?page=N`) | date facet `approbation_date` half-month windows (facet+page → 403) | M | 5 / 40–50 |
 | CNMC | **no, by robots.txt** | robots.txt disallows `/*?`, which also covers the sitemap pages (`sitemap.xml?page=N`); no Sitemap directive allows them. Not backfilled (decided 22 Dec 2026) | — | 5 / 55–65 |
 | NESO | via sitemap | sitemap index (article, press-release, document pages); lastmod is edit date | M | ~35–70 / ~500 |
-| AIB | partial | `/events/newsarchive` single page of dated blurbs | M | 1 / 12 |
+| AIB | yes — done (news archive blurbs) | `/events/newsarchive` single page of dated blurbs | M | 1 / 12 |
 | JAO news | no | RSS holds ~9 days; `/news` client-rendered | L | — |
 | RTE concertation | no | concerte.fr RSS empty, listing 403 | L | — |
 

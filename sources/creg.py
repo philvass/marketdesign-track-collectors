@@ -87,3 +87,33 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("gaz naturel", "hydrogène", "gnl", "stockage de gaz"))
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the unfiltered publication list pages with ?page=N (ten a
+    page, newest first). A theme facet combined with a page number is refused
+    by the firewall (audit, Dec 2026), so all themes are read and the title
+    filter and the screening sort them."""
+    found: dict[str, Candidate] = {}
+    for page in range(0, 40):
+        r = get_with_retry(session, LISTING, params={"page": page}, timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        items = soup.select("article.search-result")
+        dates = []
+        for item in items:
+            link = item.select_one("header a[href]")
+            time_el = item.select_one("time.datetime[datetime]") or item.find("time", attrs={"datetime": True})
+            if not link or not time_el:
+                continue
+            try:
+                day = datetime.fromisoformat(time_el["datetime"].replace("Z", "+00:00")).date().isoformat()
+            except ValueError:
+                continue
+            dates.append(day)
+            if start <= day <= end:
+                url = urljoin(BASE, link["href"])
+                c = Candidate(_source_id(url), " ".join(link.get_text(" ", strip=True).split()), day, url)
+                found.setdefault(c.source_id, c)
+        if not items or (dates and min(dates) < start):
+            break
+    return f"{LISTING}?page=N", list(found.values())
