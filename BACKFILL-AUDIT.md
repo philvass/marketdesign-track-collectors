@@ -105,3 +105,6 @@ July run). Both live collectors and both archive readers now read the sitemap:
 publication pages edited in the last 7 days (live) or since the window's start
 (archive). A live page whose own date is within 30 days of its edit is dated by
 the edit; an older page that was only touched up keeps its own date.
+
+## EPEX archive (22 Dec 2026)
+The "Load more" endpoint is `/en/newsroom-filter/<type>/<theme>/<year>/<page>/0/en`, called as XMLHttpRequest; it answers JSON `{"html", "hasNextPage"}`. The first reader parsed the JSON as HTML and stopped after the newsroom's 18 items. All of 2026 is two pages (36 items, 21 after the noise filter), so the archive costs EPEX two requests, 20 s apart. Theme filters exist (51 Public & Regulatory, 48 Projects & Launches) but are tagged too sparsely to rely on.

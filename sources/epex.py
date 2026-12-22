@@ -98,22 +98,27 @@ def is_out_of_scope(candidate: Candidate) -> bool:
 
 
 def discover_archive(session, start: str, end: str):
-    """Backfill: the newsroom's "see more" pages (/newsroom-filter/0/0/<year>/<page>/0/en),
-    paced like the document fetches. The site's firewall answers a burst with an
-    empty 202; that stops the run (no retry around it), to be tried again later."""
+    """Backfill: the newsroom's "Load more" endpoint, called the way the site's own
+    script calls it (/en/newsroom-filter/<type>/<theme>/<year>/<page>/0/en, as
+    XMLHttpRequest). It answers JSON {"html": <items>, "hasNextPage": bool}; page 1
+    is the newsroom's first 18 items. Paced like the document fetches. The site's
+    firewall answers a burst with an empty 202; that stops the run (no retry
+    around it), to be tried again later."""
     found: dict[str, Candidate] = {}
-    r = _waf_guard(get_with_retry(session, NEWSROOM, timeout=45), NEWSROOM)
-    dates = _items(r.text, found)
+    headers = {"Referer": NEWSROOM, "X-Requested-With": "XMLHttpRequest",
+               "Accept": "application/json, text/javascript, */*; q=0.01"}
+    first = True
     for year in range(int(end[:4]), int(start[:4]) - 1, -1):
         for page in range(1, 30):
-            if dates and min(dates) < start:
+            if not first:
+                time.sleep(PACING_SECONDS)
+            first = False
+            url = f"{BASE}/en/newsroom-filter/0/0/{year}/{page}/0/en"
+            r = get_with_retry(session, url, timeout=45, headers=headers)
+            if r.status_code == 202 or "json" not in r.headers.get("Content-Type", ""):
+                raise CollectorError(f"EPEX WAF cooldown (HTTP {r.status_code}, {len(r.text)}B): {url}")
+            data = r.json()
+            dates = _items(data.get("html") or "", found)
+            if not data.get("hasNextPage") or (dates and min(dates) < start):
                 break
-            time.sleep(PACING_SECONDS)
-            url = f"{BASE}/newsroom-filter/0/0/{year}/{page}/0/en"
-            r = _waf_guard(get_with_retry(session, url, timeout=45,
-                                          headers={"Referer": NEWSROOM}), url)
-            got = _items(r.text, found)
-            if not got:
-                break
-            dates = got
-    return f"{BASE}/newsroom-filter (paced)", list(found.values())
+    return f"{BASE}/en/newsroom-filter (paced)", list(found.values())
