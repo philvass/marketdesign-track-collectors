@@ -38,6 +38,16 @@ import core
 
 ARCHIVE_SOURCES_NOTE = "define discover_archive() or pass --allow-live-listing"
 
+# Sources whose normal listing already reaches back past 1 January 2026
+# (automatic reach check, 22 Dec 2026): discover() filtered by date is their
+# archive discovery.
+FULL_LISTING = {
+    "admie", "agen_rs", "apg", "brugel", "caiso", "ceer", "commission", "creos", "cru",
+    "econtrol", "elcom", "elering", "eso", "eu_dso", "ferc", "german_tsos", "gme", "hera",
+    "ilr", "konkurentsiamet", "lccc", "miso", "nbm", "nordpool", "ofgem", "omie", "opcom",
+    "potomac", "recs", "semo", "seps", "spp_mmu", "statnett", "swissgrid", "tennet", "vreg",
+}
+
 
 def in_window(d: str | None, start: str, end: str) -> bool:
     return bool(d) and start <= d[:10] <= end
@@ -72,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     archive = getattr(source, "discover_archive", None)
     if archive:
         discovery_url, found = archive(session, args.start, args.end)
-    elif args.allow_live_listing:
+    elif args.allow_live_listing or key in FULL_LISTING:
         discovery_url, found = source.discover(session)
     else:
         p.error(f"{key} has no archive discovery: {ARCHIVE_SOURCES_NOTE}")
