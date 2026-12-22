@@ -39,6 +39,8 @@ editorial review.
 | `pjm` | PJM (US) | Inside Lines RSS with full article bodies inline; US title filter |
 | `spp` | SPP (US) | press-release listing (dates in the row; articles under /news-list/); US title filter |
 | `pjm-imm` | Monitoring Analytics — PJM IMM (US) | FERC-docket filings + State of the Market recommendations section (PDFs); monitor noise filter |
+| `pjm-filings` | PJM (US) — FERC filings and orders | pjm.com Filings & Orders lists (the page's own JSON service), PJM's description + PDF; routine filings (DOE 202(c) reports, cost assignments, TO formula rates, waivers, extensions) dropped by description |
+| `isone` | ISO New England (US) | ISO Newswire: RSS with full bodies live, WordPress API for the archive (robots `Crawl-delay: 10` honoured); own keep/noise title lists |
 | `potomac` | Potomac Economics — MISO/NYISO/ISO-NE/ERCOT monitors (US) | document library per market, current and previous year (PDFs); monitor noise filter |
 | `spp-mmu` | SPP Market Monitoring Unit (US) | the market-monitoring report collections on spp.org (`/spp-documents-filings/?id=`): annual + quarterly State of the Market, frequently-constrained-area studies, MMU reports and comments (PDFs, day-dated in the listing); monitor noise filter |
 | `texas-register` | Public Utility Commission of Texas (US) | puc.texas.gov Proposed Rule Changes (plain-language summaries) + Recent Rule Changes (adopted rules with effective dates), 16 TAC ch. 25 only. US-only site: works on CI, 403 from Europe. The key is historical: the Texas Register itself has been behind an AWS WAF CAPTCHA since late Oct 2026 and is no longer read |
