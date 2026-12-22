@@ -47,8 +47,8 @@ def _date(raw: str) -> str | None:
     return f"{m.group(3)}-{month:02d}-{int(m.group(1)):02d}" if month else None
 
 
-def discover(session):
-    r = get_with_retry(session, NEWS, timeout=45)
+def discover(session, url=None, limit=MAX_ITEMS):
+    r = get_with_retry(session, url or NEWS, timeout=45)
     soup = BeautifulSoup(r.text, "html.parser")
     cards = soup.select("article.post")
     if not cards:
@@ -70,7 +70,7 @@ def discover(session):
         sid = f"ren-{slugify(m.group(1))}"
         found.setdefault(sid, Candidate(
             sid, title, _date(when.get_text(" ", strip=True)) if when else None, a["href"]))
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= limit:
             break
     if not found:
         raise QuietRun("No system or market item on the REN news listing this run")
@@ -85,3 +85,27 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"REN article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the listing's own search query, one year at a time.
+
+    The year filter of the news page is a GET query (?s=&y=YYYY&p=N&l=N, built
+    by the page's search-base.js); with l=100 a year of REN news fits on one or
+    two pages. robots.txt closes only the CMS paths (/umbraco/, /bin/ ...).
+    """
+    found: dict[str, Candidate] = {}
+    for year in range(int(start[:4]), int(end[:4]) + 1):
+        for page in range(1, 6):
+            url = f"{NEWS}?s=&y={year}&p={page}&l=100"
+            try:
+                _, batch = discover(session, url=url, limit=100000)
+            except QuietRun:
+                break
+            new = [c for c in batch if c.source_id not in found]
+            for c in new:
+                found[c.source_id] = c
+            # Past the last page the site repeats the first one.
+            if not new:
+                break
+    return f"{NEWS}?s=&y=YYYY&p=N&l=100", list(found.values())

@@ -41,9 +41,17 @@ MAX_ITEMS = 20
 _NS = {"rss": "http://purl.org/rss/1.0/", "dc": "http://purl.org/dc/elements/1.1/"}
 _ROUTINE = re.compile(
     r"subjekt\w* zúčtování|Měsíční zpráva|Publikace v časopise|časopisu|Pozvánka|konferenc|"
-    r"Přechod na \w+ čas|povolenek|elektronických pečetí|působí již|výroční zpráv", re.I)
+    r"Přechod na \w+ čas|povolenek|elektronických pečetí|působí již|výroční zpráv|"
+    # Trading volumes and records are market data, not rules.
+    r"rekord|objem\w* obchod|zobchodovan", re.I)
 _GAS = re.compile(r"plyn", re.I)
 _ELECTRICITY = re.compile(r"elektr", re.I)
+
+
+def _keep(title: str) -> bool:
+    if _ROUTINE.search(title):
+        return False
+    return not (_GAS.search(title) and not _ELECTRICITY.search(title))
 
 
 def discover(session):
@@ -59,9 +67,7 @@ def discover(session):
     for item in items:
         title = " ".join((item.findtext("rss:title", "", _NS)).split())
         link = (item.findtext("rss:link", "", _NS)).strip().replace("/pubweb/", "/", 1)
-        if not title or not link or _ROUTINE.search(title):
-            continue
-        if _GAS.search(title) and not _ELECTRICITY.search(title):
+        if not title or not link or not _keep(title):
             continue
         day = re.match(r"\d{4}-\d{2}-\d{2}", item.findtext("dc:date", "", _NS).strip())
         sid = f"ote-{slugify(link.rstrip('/').split('/')[-1], 140)}"
@@ -95,3 +101,34 @@ def fetch_content(session, candidate: Candidate) -> str:
         text += ("\n\nPoznámka: oznámení OTE má jen tento krátký text. "
                  "(Note: this OTE notice consists only of the short text above.)")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the HTML list of the same notices, twenty a page, newest first,
+# paged with ?query_page=N (the site's own pager posts the same field).
+ARCHIVE_LIST = "https://www.ote-cr.cz/cs/o-spolecnosti/zpravy_ote/zpravy-ote"
+_STAMP = re.compile(r"(\d{1,2})\.(\d{1,2})\.(20\d{2})")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: walk ?query_page=N until a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for page in range(1, 30):
+        r = get_with_retry(session, f"{ARCHIVE_LIST}?query_page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for li in soup.select("li.news_li"):
+            stamp, a = li.select_one("b.date"), li.select_one("h4 a[href]")
+            m = _STAMP.search(stamp.get_text(" ", strip=True)) if stamp else None
+            if not m or a is None:
+                continue
+            day = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            link = a["href"].strip().replace("/pubweb/", "/", 1)
+            if not title or not (start <= day <= end) or not _keep(title):
+                continue
+            sid = f"ote-{slugify(link.rstrip('/').split('/')[-1], 140)}"
+            found.setdefault(sid, Candidate(sid, title, day, link))
+        if not days or min(days) < start:
+            break
+    return f"{ARCHIVE_LIST}?query_page=N", list(found.values())

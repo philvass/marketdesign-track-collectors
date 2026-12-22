@@ -122,3 +122,31 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Litgrid page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news cards with ?sf_paged=N (ten a page, newest first),
+    until a page ends before the window. The consultations listing holds only
+    the open consultations, so past ones are reachable only through the news."""
+    found: dict[str, Candidate] = {}
+    for page in range(1, 80):
+        url = NEWS if page == 1 else f"{NEWS}?sf_paged={page}"
+        soup = BeautifulSoup(get_with_retry(session, url, timeout=45).text, "html.parser")
+        days = []
+        for card in soup.select("article.article-card"):
+            head = card.select_one("h3")
+            a = head.find_parent("a", href=True) if head else None
+            m = _SLUG.search(a["href"]) if a else None
+            stamp = card.select_one(".article-card__date")
+            day = _date(stamp.get_text(" ", strip=True) if stamp else "")
+            if not m or not day:
+                continue
+            days.append(day)
+            title = " ".join(head.get_text(" ", strip=True).split())
+            if _DROP.search(title) or not (start <= day <= end):
+                continue
+            sid = f"litgrid-{slugify(m.group(1))}"
+            found.setdefault(sid, Candidate(sid, title, day, a["href"]))
+        if not days or min(days) < start:
+            break
+    return f"{NEWS}?sf_paged=N", list(found.values())

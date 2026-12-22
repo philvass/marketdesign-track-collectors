@@ -58,9 +58,9 @@ def _sid(href: str) -> str:
     return f"urso-{slugify(href.strip('/').split('/')[-1], 140)}"
 
 
-def _news(session) -> list[Candidate]:
+def _news(session, pages=None, stop_before=None) -> list[Candidate]:
     out, cards = [], 0
-    for url in NEWS_PAGES:
+    for url in (pages if pages is not None else NEWS_PAGES):
         try:
             r = get_with_retry(session, url, timeout=45)
         except CollectorError:
@@ -68,12 +68,14 @@ def _news(session) -> list[Candidate]:
                 raise
             break                                   # the second page is a bonus
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days = []
         for card in soup.select("article.card"):
             a = card.select_one(".card__title a[href]")
             when = card.find("time")
             if not a:
                 continue
             cards += 1
+            page_days.append((when.get("datetime") or "")[:10] if when else "")
             title = " ".join(a.get_text(" ", strip=True).split())
             lead_el = card.select_one(".card__text")
             lead = " ".join(lead_el.get_text(" ", strip=True).split()) if lead_el else ""
@@ -83,6 +85,9 @@ def _news(session) -> list[Candidate]:
             out.append(Candidate(_sid(a["href"]), title,
                                  day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                                  urljoin(BASE, a["href"])))
+        # Backfill: newest first, so stop once a page ends before the window.
+        if stop_before and (not page_days or min(page_days) < stop_before):
+            break
     if not cards:
         raise CollectorError("ÚRSO Aktuality showed no cards: markup changed")
     return out
@@ -132,3 +137,13 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ÚRSO page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: Aktuality with ?page=N (ten a page, newest first). Closed
+    consultations are removed from their page, so they arrive only as news."""
+    pages = [NEWS] + [f"{NEWS}?page={n}" for n in range(2, 40)]
+    found: dict[str, Candidate] = {}
+    for c in _news(session, pages=pages, stop_before=start):
+        found.setdefault(c.source_id, c)
+    return f"{NEWS}?page=N", list(found.values())

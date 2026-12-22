@@ -61,8 +61,8 @@ _NOISE = re.compile(
 _META: dict[str, dict] = {}
 
 
-def discover(session):
-    r = get_with_retry(session, SEARCH, timeout=45)
+def discover(session, url=None, limit=MAX_ITEMS):
+    r = get_with_retry(session, url or SEARCH, timeout=45)
     try:
         results = r.json().get("results")
     except ValueError:
@@ -83,7 +83,7 @@ def discover(session):
         _META[sid] = {"path": link, "kind": item.get("content_store_document_type") or ""}
         found.setdefault(sid, Candidate(sid, title, (item.get("public_timestamp") or "")[:10] or None,
                                         BASE + link))
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= limit:
             break
     if not found:
         raise QuietRun("No electricity item among the latest 100 DESNZ publications")
@@ -128,3 +128,24 @@ def fetch_content(session, candidate: Candidate) -> str:
         if body:
             parts.append(f"--- {pdf['title']} ---\n{body}")
     return "\n\n".join(parts)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same search with a public_timestamp window, 100 a page.
+
+    public_timestamp moves when a page is substantively updated, so an item
+    first published in the window but updated after it is not found here.
+    """
+    found: dict[str, Candidate] = {}
+    window = f"{SEARCH}&filter_public_timestamp=from:{start},to:{end}"
+    for page in range(20):
+        url = window if page == 0 else f"{window}&start={page * 100}"
+        try:
+            _, batch = discover(session, url=url, limit=100000)
+        except QuietRun:
+            batch = []
+        except CollectorError:
+            break               # past the last result GOV.UK returns an empty list
+        for c in batch:
+            found.setdefault(c.source_id, c)
+    return f"{window} (paged)", list(found.values())

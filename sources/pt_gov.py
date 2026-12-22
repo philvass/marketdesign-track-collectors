@@ -100,3 +100,62 @@ def fetch_content(session, candidate: Candidate) -> str:
 from sources.gov_common import market_design_only  # noqa: E402
 
 discover = market_design_only(discover, INSTITUTION)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill. The highlights page already lists every card since 2020,
+    newest first, but undated. The window's span of cards is found by a
+    binary search on the date printed on a few article pages; the filtered
+    cards in that span (with a margin of five either side, since the order is
+    only roughly by date) are returned undated and dated on fetch, as live.
+    Same filters, market-design test and source ids as the live run."""
+    from sources.gov_common import is_market_design
+
+    r = get_with_retry(session, LISTING, timeout=90)
+    cards = [c for c in BeautifulSoup(r.text, "html.parser").select("div.card")
+             if c.select_one('a[href*="/pt/destaques/"]')]
+    if not cards:
+        raise CollectorError("DGEG highlights listing carried no cards: markup changed")
+    dates: dict[int, str | None] = {}
+
+    def date_at(i: int) -> str | None:
+        if i not in dates:
+            url = urljoin(BASE, cards[i].select_one('a[href*="/pt/destaques/"]')["href"])
+            try:
+                m = _DATE.search(BeautifulSoup(get_with_retry(session, url, timeout=90).text,
+                                               "html.parser").get_text(" "))
+            except CollectorError:
+                m = None
+            dates[i] = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}" if m else None
+        return dates[i]
+
+    def first_index_before(day: str) -> int:
+        """Smallest card index whose date is earlier than day (newest first)."""
+        lo, hi = 0, len(cards)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            d, probe = None, mid
+            while d is None and probe < hi:          # skip pages without a date line
+                d = date_at(probe)
+                probe += 1 if d is None else 0
+            if d is None or d < day:
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo
+
+    first = max(0, first_index_before(f"{end}~") - 5)          # "~" sorts after any time
+    last = min(len(cards), first_index_before(start) + 5)
+    found: dict[str, Candidate] = {}
+    for card in cards[first:last]:
+        a = card.select_one('a[href*="/pt/destaques/"]')
+        head = card.select_one(".card-title")
+        m = _ITEM.search(unquote(a["href"]))
+        title = " ".join(head.get_text(" ", strip=True).split()) if head else ""
+        if not m or not title or _DROP.search(title) or not _ELECTRICITY.search(title) \
+                or not is_market_design(title):
+            continue
+        slug = m.group(1)
+        sid = f"pt-gov-{slugify(slug, 60)}-{hashlib.md5(slug.encode()).hexdigest()[:8]}"
+        found.setdefault(sid, Candidate(sid, title, None, urljoin(BASE, a["href"])))
+    return f"{LISTING} (cards {first}-{last} of {len(cards)})", list(found.values())

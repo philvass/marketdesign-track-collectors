@@ -164,3 +164,50 @@ def fetch_content(session, candidate: Candidate) -> str:
 from sources.gov_common import market_design_only  # noqa: E402
 
 discover = market_design_only(discover, INSTITUTION)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill. kefm.dk: every sitemap release whose /<year>/<month>/ address
+    falls in the window (dated on fetch, as live). ens.dk: the press list
+    with ?page=N, ten a page, newest first, until a page reaches before the
+    window. Same filters, market-design test and source ids as the live run."""
+    from sources.gov_common import is_market_design
+
+    found: dict[str, Candidate] = {}
+    r = get_with_retry(session, KEFM_SITEMAP, timeout=60)
+    for node in ET.fromstring(r.content).iter(f"{_NS}url"):
+        m = _KEFM_ITEM.match((node.findtext(f"{_NS}loc") or "").strip())
+        month = _MONTHS.get(m.group(2)) if m else None
+        if not month or not (start[:7] <= f"{m.group(1)}-{month:02d}" <= end[:7]):
+            continue
+        slug = m.group(3)
+        words = slug.replace("-", " ")
+        title = f"KEFM: {words}"
+        if _DROP.search(words) or not _ELECTRICITY.search(words) or not is_market_design(title):
+            continue
+        sid = f"dk_gov-kefm-{slugify(slug, max_len=140)}"
+        found.setdefault(sid, Candidate(sid, title, None, m.group(0)))
+
+    for page in range(30):
+        r = get_with_retry(session, ENS_LIST if page == 0 else f"{ENS_LIST}?page={page}", timeout=45)
+        days = []
+        for item in BeautifulSoup(r.text, "html.parser").select("div.listing"):
+            a = item.select_one("h2 a[href]")
+            stamp = item.select_one("time[datetime]")
+            d = _ISO.search(stamp["datetime"]) if stamp else None
+            if not a or not a["href"].startswith("/presse/") or not d:
+                continue
+            day = "-".join(d.groups())
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            lead = item.select_one(".listing__text")
+            lead = " ".join(lead.get_text(" ", strip=True).split()) if lead else ""
+            if not (start <= day <= end) or _DROP.search(title) \
+                    or not _ELECTRICITY.search(f"{title} {lead}") \
+                    or not is_market_design(f"Energistyrelsen: {title}"):
+                continue
+            sid = f"dk_gov-ens-{slugify(a['href'].rstrip('/').split('/')[-1], max_len=140)}"
+            found.setdefault(sid, Candidate(sid, f"Energistyrelsen: {title}", day, urljoin(ENS, a["href"])))
+        if not days or min(days) < start:
+            break
+    return f"{KEFM_SITEMAP} + {ENS_LIST}?page=N", list(found.values())

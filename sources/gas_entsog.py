@@ -52,7 +52,7 @@ def _source_id(url: str) -> str:
     return f"gas-entsog-{slugify(path.split('/')[-1].removesuffix('.pdf'), 70)}"
 
 
-def discover(session):
+def discover(session, max_items=MAX_ITEMS):
     r = get_with_retry(session, LISTING, timeout=45)
     soup = BeautifulSoup(r.text, "html.parser")
     rows = soup.select("div.accordion-wrapper")
@@ -72,7 +72,7 @@ def discover(session):
     items.sort(key=lambda c: c.publication_date or "", reverse=True)
     found: dict[str, Candidate] = {}
     seen = 0
-    for c in items[:MAX_ITEMS]:
+    for c in items[:max_items]:
         seen += 1
         if is_rule_title(c.title):
             found.setdefault(c.source_id, c)
@@ -105,3 +105,8 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ENTSOG release yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the press-releases page already lists every release; lift the cap."""
+    return discover(session, max_items=None)

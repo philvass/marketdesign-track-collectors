@@ -83,3 +83,36 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"AST page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+EVENTS = "https://www.ast.lv/lv/events"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the "Aktualitātes" list at /lv/events?page=N, ten a page, newest first."""
+    found: dict[str, Candidate] = {}
+    for page in range(40):
+        r = get_with_retry(session, EVENTS if page == 0 else f"{EVENTS}?page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for row in soup.select(".views-row"):
+            a = row.select_one(".views-field-title a[href]")
+            stamp = row.select_one("time[datetime]")
+            if not a or "/events/" not in a["href"] or not stamp:
+                continue
+            day = stamp["datetime"][:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            cat = row.select_one(".views-field-field-event-category")
+            category = cat.get_text(" ", strip=True) if cat else ""
+            if (not title or category == "Finanšu informācija" or _CORPORATE.search(title)
+                    or _OPERATIONAL.search(title) or not (start <= day <= end)):
+                continue
+            link = "https://www.ast.lv" + a["href"] if a["href"].startswith("/") else a["href"]
+            sid = f"ast-{slugify(link.rstrip('/').split('/')[-1])}"
+            found.setdefault(sid, Candidate(sid, title, day, link))
+        if not days or min(days) < start:
+            break
+    return f"{EVENTS}?page=N", list(found.values())

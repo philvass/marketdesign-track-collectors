@@ -23,6 +23,8 @@ import re
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 
+from urllib.parse import urljoin
+
 from bs4 import BeautifulSoup
 
 from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, get_with_retry,
@@ -42,6 +44,12 @@ _CORPORATE = re.compile(
     r"webinaari|koulutuksen|asiakastyytyväisyy|palkitsi|fingrid-lehti|huoltokatko", re.I)
 
 _TEXT: dict[str, str] = {}
+
+
+def _skip(title: str, cats: set[str]) -> bool:
+    if cats & _SKIP_CATEGORIES or _CORPORATE.search(title):
+        return True
+    return "Projektit" in cats and not cats & _MARKET_CATEGORIES
 
 
 def discover(session):
@@ -64,9 +72,7 @@ def discover(session):
         cats = {(c.text or "").strip() for c in item.findall("category")}
         if not guid or not title or "fingrid.fi/" not in link:
             continue
-        if cats & _SKIP_CATEGORIES or _CORPORATE.search(title):
-            continue
-        if "Projektit" in cats and not cats & _MARKET_CATEGORIES:
+        if _skip(title, cats):
             continue
         try:
             day = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
@@ -95,3 +101,48 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Fingrid page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the site's news search (/api/search/news, twelve hits a page,
+# newest first, filtered by year), whose tags are the feed's categories.
+# It carries no guid: a notice the feed still holds keeps its feed guid, so
+# ids match the live collector; older ones are keyed by the content id.
+NEWS_API = "https://www.fingrid.fi/api/search/news"
+_PUBLISHED = re.compile(r"(\d{1,2})\.(\d{1,2})\.(20\d{2})")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: page the news search by year until a page ends before the window."""
+    guids: dict[str, str] = {}
+    try:
+        root = ET.fromstring(get_with_retry(session, FEED, timeout=60).content.lstrip(b"\xef\xbb\xbf"))
+        for item in root.findall(".//item"):
+            guid = (item.findtext("guid") or "").strip().lower()
+            if guid:
+                guids[(item.findtext("link") or "").strip().rstrip("/")] = guid
+    except (CollectorError, ET.ParseError):
+        pass
+    found: dict[str, Candidate] = {}
+    for year in range(int(end[:4]), int(start[:4]) - 1, -1):
+        for page in range(1, 40):
+            r = get_with_retry(session, NEWS_API, timeout=45, params={
+                "query": "", "year": str(year), "pageSize": "12", "page": str(page), "language": "fi"})
+            data = r.json()
+            days = []
+            for hit in data.get("Hits") or []:
+                m = _PUBLISHED.search(hit.get("Published") or "")
+                link = urljoin("https://www.fingrid.fi/", (hit.get("Url") or "").strip())
+                title = " ".join((hit.get("Title") or "").split())
+                if not m:
+                    continue
+                day = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+                days.append(day)
+                if not title or "fingrid.fi/" not in link or not (start <= day <= end):
+                    continue
+                if _skip(title, set(hit.get("Tags") or [])):
+                    continue
+                sid = f"fingrid-{guids.get(link.rstrip('/')) or 'c' + str(hit.get('ContentId'))}"
+                found.setdefault(sid, Candidate(sid, title, day, link))
+            if not data.get("HasMore") or not days or min(days) < start:
+                break
+    return f"{NEWS_API}?year=YYYY&page=N", list(found.values())

@@ -41,7 +41,9 @@ def _wanted(title: str) -> bool:
     return bool(_CBAM.search(title)) and not _NOT_RULE.search(title)
 
 
-def discover(session):
+def discover(session, first_published=False):
+    """`first_published` (backfill): date each page by its first publication,
+    read from its own content record, instead of its last public update."""
     r = get_with_retry(session, COLLECTION, timeout=45)
     try:
         docs = (r.json().get("links") or {}).get("documents") or []
@@ -56,6 +58,12 @@ def discover(session):
         if not path.startswith("/") or doc.get("document_type") in GOVUK_SKIP or not _wanted(title):
             continue
         day = (doc.get("public_updated_at") or "")[:10]
+        if first_published:
+            try:
+                record = get_with_retry(session, f"{GOVUK_CONTENT}{path}", timeout=45).json()
+                day = (record.get("first_published_at") or "")[:10]
+            except (CollectorError, ValueError):
+                day = ""                     # undated: left out of the backfill
         sid = f"metals-ukcbam-{slugify(path.rstrip('/').split('/')[-1])}"
         rows.append((day, Candidate(sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                                     f"{GOVUK}{path}")))
@@ -71,3 +79,10 @@ def is_out_of_scope(candidate: Candidate) -> bool:
 
 def fetch_content(session, candidate: Candidate) -> str:
     return govuk_text(session, candidate)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same collection, each page dated by first publication, so
+    only pages first published in the window are taken. GOV.UK revises pages
+    in place: the text read is the current version, not the one first issued."""
+    return discover(session, first_published=True)

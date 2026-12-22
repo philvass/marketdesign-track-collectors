@@ -20,6 +20,7 @@ changes themselves are announced in the listing read here.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -45,8 +46,16 @@ def discover(session):
     r = get_with_retry(session, LISTING, timeout=45)
     if not r.content.strip():
         raise UpstreamUnavailable("TGE listing returned an empty response")
-    soup = BeautifulSoup(r.text, "html.parser")
     found: dict[str, Candidate] = {}
+    rows = _parse(BeautifulSoup(r.text, "html.parser"), found)
+    if not rows:
+        raise CollectorError("TGE listing carried no announcements: markup changed")
+    if not found:
+        raise QuietRun("TGE listing held only corporate items this run")
+    return LISTING, list(found.values())
+
+
+def _parse(soup, found: dict) -> int:
     rows = 0
     for a in soup.select('.news li h4.title a[href*="cmn_id="]'):
         m = _ID.search(a["href"])
@@ -61,11 +70,7 @@ def discover(session):
         sid = f"tge-{m.group(1)}"
         found.setdefault(sid, Candidate(sid, title, f"{d.group(3)}-{d.group(2)}-{d.group(1)}" if d else None,
                                         urljoin(BASE, a["href"])))
-    if not rows:
-        raise CollectorError("TGE listing carried no announcements: markup changed")
-    if not found:
-        raise QuietRun("TGE listing held only corporate items this run")
-    return LISTING, list(found.values())
+    return rows
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -81,3 +86,19 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"TGE article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the listing's own date-range filter (publication_date=DD-MM-YYYY DD-MM-YYYY).
+    A query shows at most ten items, so the window is read a month at a time."""
+    found: dict[str, Candidate] = {}
+    day = date.fromisoformat(start)
+    last = date.fromisoformat(end)
+    while day <= last:
+        nxt = (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+        to = min(nxt - timedelta(days=1), last)
+        rng = f"{day:%d-%m-%Y} {to:%d-%m-%Y}"
+        r = get_with_retry(session, LISTING, timeout=45, params={"query": "", "publication_date": rng})
+        _parse(BeautifulSoup(r.text, "html.parser"), found)
+        day = nxt
+    return f"{LISTING}?publication_date=<month range>", list(found.values())

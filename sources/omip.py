@@ -138,3 +138,55 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"OMIP release yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+LISTING = f"{BASE}/pt/publicacoes"
+_ARCHIVE_DROP_CATEGORY = re.compile(
+    r"relat[óo]rios? mensa|relat[óo]rio anual|relat[óo]rio integrado|documenta[çc][ãa]o t[ée]cnica", re.I)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the publications list (/pt/publicacoes?page=N, ten a page,
+    newest first). Its rows link the release PDF itself rather than the
+    publication page the news feed points at, so ids here are taken from the
+    PDF name (the window predates the live run, so no live id is shadowed).
+    The same title filter applies, and the monthly and annual reports
+    (statistics), the integrated report and the technical documentation
+    (browser set-up guides) are dropped by category. The market-structure feed already
+    reaches back past the window and is read as in the live run."""
+    from urllib.parse import urljoin
+
+    found: dict[str, Candidate] = {}
+    for page in range(40):
+        r = get_with_retry(session, LISTING if page == 0 else f"{LISTING}?page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for row in soup.select(".list-item"):
+            a = row.select_one("a.list-item-title[href]")
+            head = row.select_one(".category-date")
+            if not a or not head:
+                continue
+            category, _, raw = head.get_text(" ", strip=True).rpartition("|")
+            day = _date(raw)
+            if not day:
+                continue
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            if (not title or not (start <= day <= end) or _DROP.search(title)
+                    or _ARCHIVE_DROP_CATEGORY.search(category)):
+                continue
+            url = urljoin(BASE, a["href"])
+            stem = url.rstrip("/").split("/")[-1].rsplit(".", 1)[0]
+            sid = f"omip-{slugify(stem)}"
+            lead = row.select_one(".title")
+            _LEADS[sid] = lead.get_text("\n", strip=True) if lead else ""
+            found.setdefault(sid, Candidate(sid, title, day, url))
+        if not days or min(days) < start:
+            break
+    for title, link, pub, body in _items(session, STRUCTURE_FEED):
+        if not pub or not (start <= pub <= end) or _DROP.search(title) or len(body) < MIN_NOTICE_CHARS:
+            continue
+        sid = f"omip-notice-{slugify(link.rstrip('/').split('/')[-1])}"
+        _NOTICES[sid] = body
+        found.setdefault(sid, Candidate(sid, f"OMIP market notice: {title}", pub, link))
+    return f"{LISTING}?page=N + {STRUCTURE_FEED}", list(found.values())

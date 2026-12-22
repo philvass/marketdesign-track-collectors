@@ -55,23 +55,7 @@ def discover(session):
         except CollectorError as exc:
             errors.append(str(exc))
             continue
-        soup = BeautifulSoup(r.text, "html.parser")
-        for block in soup.select(".single-news-block"):
-            a = block.select_one("h5 a[href]") or block.select_one('a[href*="/ArticleID/"]')
-            m = _ARTICLE.search(a["href"]) if a else None
-            if not m:
-                continue
-            blocks += 1
-            title = " ".join(a.get_text(" ", strip=True).split())
-            if not title or _DROP.search(title):
-                continue
-            when = block.select_one(".single-news-date")
-            d = _DATE.search(when.get_text() if when else "")
-            sid = f"eles-{m.group(1)}"
-            found.setdefault(sid, Candidate(
-                sid, title,
-                f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d else None,
-                a["href"]))
+        blocks += _read_list(BeautifulSoup(r.text, "html.parser"), found)[0]
     if not blocks:
         raise CollectorError("ELES news lists yielded no articles: markup changed. "
                              + " | ".join(errors)[:300])
@@ -80,6 +64,28 @@ def discover(session):
     # Both lists pin items at the top, so order by date before capping.
     items = sorted(found.values(), key=lambda c: c.publication_date or "", reverse=True)
     return " + ".join(LISTS), items[:MAX_ITEMS]
+
+
+def _read_list(soup, found: dict) -> tuple[int, list[str]]:
+    """Read one news list page into found; return (articles, dates in page order)."""
+    blocks, days = 0, []
+    for block in soup.select(".single-news-block"):
+        a = block.select_one("h5 a[href]") or block.select_one('a[href*="/ArticleID/"]')
+        m = _ARTICLE.search(a["href"]) if a else None
+        if not m:
+            continue
+        blocks += 1
+        when = block.select_one(".single-news-date")
+        d = _DATE.search(when.get_text() if when else "")
+        day = f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d else None
+        if day:
+            days.append(day)
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if not title or _DROP.search(title):
+            continue
+        sid = f"eles-{m.group(1)}"
+        found.setdefault(sid, Candidate(sid, title, day, a["href"]))
+    return blocks, days
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -92,3 +98,21 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ELES article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# The lists' own pager: /pageindex<module>/<n> (path, not query string).
+PAGERS = (f"{LISTS[0]}/pageindex430/{{page}}", f"{LISTS[1]}/pageindex428/{{page}}")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: page each list (ten a page, newest first) until a page ends before
+    the window. Pinned items sit at the top, so the last row decides."""
+    found: dict[str, Candidate] = {}
+    for first, pager in zip(LISTS, PAGERS):
+        for page in range(1, 60):
+            url = first if page == 1 else pager.format(page=page)
+            r = get_with_retry(session, url, timeout=60)
+            blocks, days = _read_list(BeautifulSoup(r.text, "html.parser"), found)
+            if not blocks or not days or days[-1] < start:
+                break
+    return " + ".join(p.format(page="N") for p in PAGERS), list(found.values())

@@ -49,10 +49,10 @@ _LEAD = re.compile(
     r"elektroenerģijas ražo|elektroenerģijas cen", re.I)
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None, max_items=MAX_ITEMS):
     found: dict[str, Candidate] = {}
     rows_seen = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         url = LISTING if page == 0 else f"{LISTING}?page={page}"
         try:
             r = get_with_retry(session, url, timeout=45)
@@ -61,12 +61,15 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days: list[str] = []
         for row in soup.select(".views-row"):
             a = row.select_one("h2 a[href]")
             m = _ITEM.search(a["href"]) if a else None
             if not m:
                 continue
             rows_seen += 1
+            stamp = row.select_one("time[datetime]")
+            page_days.append(stamp["datetime"][:10] if stamp else "")
             title = " ".join(a.get_text(" ", strip=True).split())
             lead_el = row.select_one(".text")
             lead = " ".join(lead_el.get_text(" ", strip=True).split()) if lead_el else ""
@@ -78,14 +81,17 @@ def discover(session):
             found.setdefault(sid, Candidate(
                 sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                 urljoin(BASE, a["href"])))
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= max_items:
+            break
+        # Backfill: newest first, so stop once a page reaches back before the window.
+        if stop_before and (not page_days or min(page_days) < stop_before):
             break
     if not rows_seen:
         raise CollectorError("KEM news listing showed no article cards: markup changed")
     # Two pages of ministry news with nothing on electricity is a quiet spell.
     if not found:
         raise QuietRun("No electricity item on the KEM news pages this run")
-    return LISTING, list(found.values())[:MAX_ITEMS]
+    return LISTING, list(found.values())[:max_items]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -102,6 +108,16 @@ def fetch_content(session, candidate: Candidate) -> str:
 
 # Small administration, one press channel: keep only titles that name a
 # market-design instrument. See sources/gov_common.py for the test and why.
-from sources.gov_common import market_design_only  # noqa: E402
+from sources.gov_common import is_market_design, market_design_only  # noqa: E402
 
+_discover_all = discover
 discover = market_design_only(discover, INSTITUTION)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: ?page=N (ten a page, newest first) until a page reaches before the window."""
+    try:
+        _, found = _discover_all(session, pages=range(0, 40), stop_before=start, max_items=100000)
+    except QuietRun:
+        found = []
+    return f"{LISTING}?page=N", [c for c in found if is_market_design(c.title)]

@@ -83,3 +83,27 @@ def fetch_content(session, candidate: Candidate) -> str:
                 "textul integral se află la adresa sursă. (Note: the notice is a scanned "
                 "document with no extractable text; see the source URL for the full text.)")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same table holds years of notices; read every row (no
+    SCAN_ROWS/MAX_ITEMS cap) and keep the window."""
+    r = get_with_retry(session, LISTING, timeout=60)
+    r.encoding = "utf-8"
+    soup = BeautifulSoup(r.text, "html.parser")
+    found: dict[str, Candidate] = {}
+    for tr in soup.select("tr"):
+        a = tr.find("a", href=True)
+        m = _FILE.search(a["href"]) if a else None
+        if not m:
+            continue
+        title = " ".join(a.get_text(" ", strip=True).split())
+        cells = tr.find_all("td")
+        d = _DATE.search(cells[-1].get_text() if len(cells) > 1 else "")
+        date = (f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d
+                else f"{m.group(2)}-{m.group(3)}-{m.group(4)}")
+        if not title or _DROP.search(title) or not (start <= date <= end):
+            continue
+        sid = f"transelectrica-{m.group(1)}"
+        found.setdefault(sid, Candidate(sid, title, date, urljoin(LISTING, a["href"])))
+    return LISTING, list(found.values())

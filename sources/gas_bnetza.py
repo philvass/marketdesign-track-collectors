@@ -83,7 +83,7 @@ def _title(li, link) -> str:
     return _TRAIL.sub("", _tidy(text))[:300]
 
 
-def discover(session):
+def discover(session, max_per_listing: int = MAX_PER_LISTING):
     found: dict[str, Candidate] = {}
     errors = []
     for rel in LISTINGS:
@@ -109,12 +109,21 @@ def discover(session):
             sid = _source_id(url)
             found.setdefault(sid, Candidate(sid, title, f"{y}-{m}-{d}", url))
             n += 1
-            if n >= MAX_PER_LISTING:
+            if n >= max_per_listing:
                 break
     if not found:
         raise UpstreamUnavailable(
             "BNetzA BK7/BK9 pages listed no dated items" + (": " + "; ".join(errors) if errors else ""))
     return urljoin(BASE, LISTINGS[0]) + " + BK9", list(found.values())
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the BK7 and BK9 pages are the whole list, not a newest-N view
+    (audit, Dec 2026: BK9 reaches back past January 2026, BK7 holds about ten
+    items from October 2025), so the archive is the same pages without the cap.
+    The runner keeps the window."""
+    url, items = discover(session, max_per_listing=10_000)
+    return url + " (all items)", items
 
 
 def fetch_content(session, candidate: Candidate) -> str:

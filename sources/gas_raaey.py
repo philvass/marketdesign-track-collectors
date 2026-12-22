@@ -60,6 +60,44 @@ def _wanted(text: str) -> bool:
     return names_gas_el(text) and not _SINGLE_COMPANY.search(norm_el(text))
 
 
+def _parse_posts(posts, found: dict) -> int:
+    """Add the kept gas posts to found; return the posts read."""
+    seen = 0
+    for post in posts:
+        try:
+            pid, link, day = int(post["id"]), post["link"], post["date"][:10]
+            title = BeautifulSoup(post["title"]["rendered"], "html.parser").get_text(" ", strip=True)
+            body = BeautifulSoup(post["content"]["rendered"], "html.parser")
+        except (KeyError, TypeError, ValueError):
+            continue
+        seen += 1
+        title = " ".join(title.split())
+        text = "\n".join(l.strip() for l in body.get_text("\n").splitlines() if l.strip())
+        lead = " ".join(text.split())[:300]
+        if not title or not _wanted(f"{title} {lead}"):
+            continue
+        if _BARE.match(norm_el(title)) and lead:
+            cut = lead[:160].rsplit(" ", 1)[0] if len(lead) > 160 else lead
+            title = f"{title}: {cut}"
+        sid = f"gas-raaey-{pid}"
+        pdfs = [urljoin(BASE, a["href"]) for a in body.select("a[href]")
+                if a["href"].lower().split("?")[0].endswith(".pdf")]
+        _POSTS[sid] = {"text": text, "pdfs": pdfs}
+        found.setdefault(sid, Candidate(
+            sid, title[:300], day if re.match(r"\d{4}-\d{2}-\d{2}$", day) else None, link))
+    return seen
+
+
+def _decode(r):
+    if not r.content.strip():
+        raise UpstreamUnavailable("RAAEY API returned an empty response")
+    try:
+        posts = r.json()
+    except ValueError:
+        raise UpstreamUnavailable("RAAEY API returned invalid JSON")
+    return posts if isinstance(posts, list) else []
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     seen = 0
@@ -70,36 +108,10 @@ def discover(session):
             if page == 1:
                 raise
             break
-        if not r.content.strip():
-            raise UpstreamUnavailable("RAAEY API returned an empty response")
-        try:
-            posts = r.json()
-        except ValueError:
-            raise UpstreamUnavailable("RAAEY API returned invalid JSON")
-        if not isinstance(posts, list) or not posts:
+        posts = _decode(r)
+        if not posts:
             break
-        for post in posts:
-            try:
-                pid, link, day = int(post["id"]), post["link"], post["date"][:10]
-                title = BeautifulSoup(post["title"]["rendered"], "html.parser").get_text(" ", strip=True)
-                body = BeautifulSoup(post["content"]["rendered"], "html.parser")
-            except (KeyError, TypeError, ValueError):
-                continue
-            seen += 1
-            title = " ".join(title.split())
-            text = "\n".join(l.strip() for l in body.get_text("\n").splitlines() if l.strip())
-            lead = " ".join(text.split())[:300]
-            if not title or not _wanted(f"{title} {lead}"):
-                continue
-            if _BARE.match(norm_el(title)) and lead:
-                cut = lead[:160].rsplit(" ", 1)[0] if len(lead) > 160 else lead
-                title = f"{title}: {cut}"
-            sid = f"gas-raaey-{pid}"
-            pdfs = [urljoin(BASE, a["href"]) for a in body.select("a[href]")
-                    if a["href"].lower().split("?")[0].endswith(".pdf")]
-            _POSTS[sid] = {"text": text, "pdfs": pdfs}
-            found.setdefault(sid, Candidate(
-                sid, title[:300], day if re.match(r"\d{4}-\d{2}-\d{2}$", day) else None, link))
+        seen += _parse_posts(posts, found)
         if len(found) >= MAX_ITEMS:
             break
     if not seen:
@@ -107,6 +119,23 @@ def discover(session):
     if not found:
         raise QuietRun("No gas item among the newest RAAEY posts this run", seen=seen)
     return f"{LISTING} (gas filter)", list(found.values())[:MAX_ITEMS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: as sources/raaey.py, the same API with after/before, 100 posts a page."""
+    found: dict[str, Candidate] = {}
+    base = API.replace("&per_page=40", "&per_page=100")
+    for page in range(1, 20):
+        url = f"{base}&after={start}T00:00:00&before={end}T23:59:59&page={page}"
+        try:
+            r = get_with_retry(session, url, timeout=60)
+        except CollectorError:
+            break           # past the last page WordPress answers 400
+        posts = _decode(r)
+        _parse_posts(posts, found)
+        if len(posts) < 100:
+            break
+    return f"{base} (after/before, paged)", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:

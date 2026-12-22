@@ -51,10 +51,10 @@ _OFF_TOPIC = re.compile(
     r"corporate strategy", re.I)
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
     rows = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         try:
             r = get_with_retry(session, LISTING if page == 0 else f"{LISTING}?page={page}", timeout=45)
         except CollectorError:
@@ -62,12 +62,15 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days = []
         for row in soup.select("article.search-result"):
             a = row.select_one("h3 a[href]")
             m = _ITEM.match(a["href"]) if a else None
             if not m:
                 continue
             rows += 1
+            stamp = row.select_one("time[datetime]")
+            page_days.append(stamp["datetime"][:10] if stamp else "")
             title = " ".join(a.get_text(" ", strip=True).split())
             if (_OFF_TOPIC.search(title) and not re.search(r"electricity", title, re.I)) \
                     or not _ELECTRICITY.search(title):
@@ -78,13 +81,17 @@ def discover(session):
             found.setdefault(sid, Candidate(
                 sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                 urljoin(BASE, a["href"])))
-        if len(found) >= MAX_ITEMS:
+        if stop_before:
+            # Backfill: newest first, so stop once a page ends before the window.
+            if not page_days or min(page_days) < stop_before:
+                break
+        elif len(found) >= MAX_ITEMS:
             break
     if not rows:
         raise CollectorError("Utility Regulator news list showed no rows: markup changed")
     if not found:
         raise QuietRun("No electricity item on the Utility Regulator news pages this run")
-    return LISTING, list(found.values())[:MAX_ITEMS]
+    return LISTING, list(found.values())[:None if stop_before else MAX_ITEMS]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -97,3 +104,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Utility Regulator page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news list with ?page=N (twenty a page, newest first)."""
+    _, found = discover(session, pages=range(0, 40), stop_before=start)
+    return f"{LISTING}?page=N", found

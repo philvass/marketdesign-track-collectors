@@ -37,6 +37,7 @@ API = f"{BASE}/api/listing/533"
 TOPICS_GAS = ["6378", "6379", "6380", "6381"]
 PUB_TYPES = ["1601", "1602", "2396", "6439"]  # consultation, decision, call for input, code modification
 PAGES = 3
+ARCHIVE_PAGES = 15
 # A closed consultation shows "Last updated" in place of its publication date.
 DATE_RE = re.compile(
     r"(?:Publication date|Last updated):\s*(\d{1,2})\s+"
@@ -55,49 +56,78 @@ def _source_id(url: str) -> str:
     return f"gas-ofgem-{slugify('-'.join(parts[-2:]), 80)}"
 
 
+def _page(session, page: int) -> list:
+    r = get_with_retry(session, API, params={
+        "page": str(page),
+        "sort[field_published][path]": "field_published",
+        "sort[field_published][direction]": "desc",
+        "filter[topic][path]": "field_topic",
+        "filter[topic][value][]": TOPICS_GAS,
+        "filter[facet_case_publication_type][path]": "field_case_publication_type",
+        "filter[facet_case_publication_type][value][]": PUB_TYPES,
+    })
+    try:
+        return r.json().get("items") or []
+    except ValueError:
+        raise UpstreamUnavailable("Ofgem listing API returned invalid JSON")
+
+
+def _parse_items(items, found: dict) -> tuple[int, list[str]]:
+    """Add the kept items to found; return (items read, dates seen)."""
+    seen, dates = 0, []
+    for item in items:
+        soup = BeautifulSoup(item.get("markup") or "", "html.parser")
+        link = soup.select_one("a[href]")
+        h3 = soup.find("h3")
+        if not link or not h3:
+            continue
+        seen += 1
+        date = None
+        m = DATE_RE.search(soup.get_text(" ", strip=True))
+        if m:
+            date = datetime.strptime(" ".join(m.groups()), "%d %B %Y").date().isoformat()
+            dates.append(date)
+        title = " ".join(h3.get_text(" ", strip=True).split())
+        if is_noise(title) or is_single_licence(title) or is_retail(title):
+            continue
+        if _ELECTRICITY_ONLY.search(title) and not _GAS.search(title):
+            continue
+        url = urljoin(BASE, link["href"])
+        c = Candidate(_source_id(url), title, date, url)
+        found.setdefault(c.source_id, c)
+    return seen, dates
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     seen = 0
     for page in range(PAGES):
-        r = get_with_retry(session, API, params={
-            "page": str(page),
-            "sort[field_published][path]": "field_published",
-            "sort[field_published][direction]": "desc",
-            "filter[topic][path]": "field_topic",
-            "filter[topic][value][]": TOPICS_GAS,
-            "filter[facet_case_publication_type][path]": "field_case_publication_type",
-            "filter[facet_case_publication_type][value][]": PUB_TYPES,
-        })
-        try:
-            items = r.json().get("items") or []
-        except ValueError:
-            raise UpstreamUnavailable("Ofgem listing API returned invalid JSON")
+        items = _page(session, page)
         if not items:
             break
-        for item in items:
-            soup = BeautifulSoup(item.get("markup") or "", "html.parser")
-            link = soup.select_one("a[href]")
-            h3 = soup.find("h3")
-            if not link or not h3:
-                continue
-            seen += 1
-            title = " ".join(h3.get_text(" ", strip=True).split())
-            if is_noise(title) or is_single_licence(title) or is_retail(title):
-                continue
-            if _ELECTRICITY_ONLY.search(title) and not _GAS.search(title):
-                continue
-            url = urljoin(BASE, link["href"])
-            date = None
-            m = DATE_RE.search(soup.get_text(" ", strip=True))
-            if m:
-                date = datetime.strptime(" ".join(m.groups()), "%d %B %Y").date().isoformat()
-            c = Candidate(_source_id(url), title, date, url)
-            found.setdefault(c.source_id, c)
+        seen += _parse_items(items, found)[0]
     if not seen:
         raise CollectorError("Ofgem gas topics listed no publications: facet ids may have changed")
     if not found:
         raise QuietRun("No gas market-rule item among the newest Ofgem gas publications", seen=seen)
     return f"{API} (topics: gas transmission, distribution, interconnectors, shipping)", list(found.values())
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same API, paged back until a page reaches before start.
+
+    The listing sorts on the publication date, but a closed consultation shows
+    "Last updated" in its place, so paging stops only once the newest date of
+    a page is before start, with a page cap."""
+    found: dict[str, Candidate] = {}
+    for page in range(ARCHIVE_PAGES):
+        items = _page(session, page)
+        if not items:
+            break
+        _, dates = _parse_items(items, found)
+        if dates and max(dates) < start:
+            break
+    return f"{API} (gas topics, paged back to {start})", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:

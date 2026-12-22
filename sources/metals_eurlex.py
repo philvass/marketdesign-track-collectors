@@ -19,6 +19,7 @@ behind the DG TRADE announcement of the same measure. The REGULATOR window of
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from core import Candidate, QuietRun
 from sources.metals_agri_common import cellar_acts, cellar_text
@@ -30,6 +31,11 @@ DOCUMENT_TYPE = "REGULATOR"
 DIRECTORY_CODES = ("1160", "1310", "1320", "0230")
 TITLE_WORDS = ("steel", "aluminium", "critical raw material", "carbon border adjustment",
                "copper", "nickel", "silicon", "conflict")
+# Backfill only: CBAM acts are filed under trade protection (11.60.30.20,
+# already read) and under the environment code 15.10.20.30; their
+# implementing acts are titled by the regulation's number, not by name.
+ARCHIVE_DIRECTORY_CODES = DIRECTORY_CODES + ("15102030",)
+ARCHIVE_TITLE_WORDS = TITLE_WORDS + ("2023/956",)
 _CORRIGENDUM = re.compile(r"^corrigendum\b", re.I)
 
 
@@ -47,3 +53,12 @@ def discover(session):
 
 def fetch_content(session, candidate: Candidate) -> str:
     return cellar_text(session, candidate)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same CELLAR query with the window widened back to `start`
+    (and a higher row limit); the runner drops acts after `end`."""
+    days = (date.today() - date.fromisoformat(start)).days + 1
+    listing, acts = cellar_acts(session, "metals-eurlex", ARCHIVE_DIRECTORY_CODES, ARCHIVE_TITLE_WORDS,
+                                window_days=days, limit=3000)
+    return listing, acts

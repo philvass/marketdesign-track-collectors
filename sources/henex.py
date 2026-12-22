@@ -99,3 +99,40 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"HEnEx announcement yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the news page itself, paged by its asset publisher (three
+# announcements a page, newest first). The anchor id of each entry is the
+# /content/id/<n> of the feed link, so ids match the live collector.
+_PORTLET = "com_liferay_asset_publisher_web_portlet_AssetPublisherPortlet_INSTANCE_h9B7UvH67xPr"
+NEWS = "https://www.enexgroup.gr/el/web/guest/news"
+_SHORT_DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{2})\b")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: walk the asset publisher's _cur=N until a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for cur in range(1, 80):
+        r = get_with_retry(session, NEWS, timeout=45, params={
+            "p_p_id": _PORTLET, "p_p_lifecycle": "0", f"_{_PORTLET}_cur": str(cur)})
+        soup = BeautifulSoup(r.text, "html.parser")
+        root = soup.find(id=f"p_p_id_{_PORTLET}_")
+        days = []
+        for item in (root.select(".asset-full-content") if root else []):
+            anchor, stamp = item.select_one(".asset-anchor[id]"), item.select_one(".date-info")
+            art = item.select_one(".journal-content-article")
+            m = _SHORT_DATE.search(stamp.get_text(" ", strip=True)) if stamp else None
+            if anchor is None or m is None:
+                continue
+            day = f"20{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+            days.append(day)
+            title = " ".join(((art.get("data-analytics-asset-title") if art else None) or "").split())
+            title = re.sub(r"\s*\(Copy\)\s*$", "", title)
+            if not title or _DROP.search(_norm(title)) or not (start <= day <= end):
+                continue
+            sid = f"henex-{anchor['id'].lower()}"
+            found.setdefault(sid, Candidate(
+                sid, title, day, f"{NEWS}/-/asset_publisher/h9B7UvH67xPr/content/id/{anchor['id']}"))
+        if not days or min(days) < start:
+            break
+    return f"{NEWS} (asset publisher _cur=N)", list(found.values())

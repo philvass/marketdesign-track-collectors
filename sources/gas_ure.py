@@ -26,6 +26,7 @@ bip.ure.gov.pl (individual decisions).
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from urllib.parse import urljoin
 
@@ -83,18 +84,40 @@ def _links(session, url: str, pattern):
             yield m.group(1), title, urljoin(BASE, a["href"])
 
 
+def _news(session, url: str, found: dict, last_date: bool = False) -> tuple[int, list[str]]:
+    """Add the gas headlines of one news page to found; return (links read, dates seen).
+
+    last_date (archive): the headline's own date is the one it ends on; a
+    headline can name another date before it ("... do 4 sierpnia 2036 r.
+    13 lipca 2026") and a lead can quote any date, so leads give no date to
+    the paging stop."""
+    seen, dates = 0, []
+    for num, title, link in _links(session, url, _NEWS_ARTICLE):
+        seen += 1
+        # The headline link carries the date; a later link to the same article carries the lead.
+        head = _DATE_PL.split(title)[0].strip() or title
+        day = _date(title)
+        if last_date:
+            # Only a headline ends on its date; a lead can quote any date.
+            hits = list(_DATE_PL.finditer(title))
+            if hits and hits[-1].end() == len(title):
+                head = title[:hits[-1].start()].strip() or title
+                day = _date(hits[-1].group(0))
+                dates.append(day)
+        elif day and head != title:
+            dates.append(day)
+        if not names_gas("pl", head) or is_routine("pl", head):
+            continue
+        sid = f"gas-ure-{num}"
+        found.setdefault(sid, Candidate(sid, head[:300], day, link))
+    return seen, dates
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     errors, seen = [], 0
     try:
-        for num, title, url in _links(session, NEWS, _NEWS_ARTICLE):
-            seen += 1
-            # The headline link carries the date; a later link to the same article carries the lead.
-            head = _DATE_PL.split(title)[0].strip() or title
-            if not names_gas("pl", head) or is_routine("pl", head):
-                continue
-            sid = f"gas-ure-{num}"
-            found.setdefault(sid, Candidate(sid, head[:300], _date(title), url))
+        seen += _news(session, NEWS, found)[0]
     except CollectorError as exc:
         errors.append(str(exc))
     for listing in GAS_LISTINGS:
@@ -117,6 +140,44 @@ def discover(session):
     # Article ids rise with time, so the newest come first whichever listing they are on.
     items = sorted(found.values(), key=lambda c: int(c.source_id.rsplit("-", 1)[1]), reverse=True)
     return f"{NEWS} + {GAS_LISTINGS[0]} + {GAS_LISTINGS[1]}", items
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill (audit, Dec 2026). The news listing pages back to about 30 June
+    (?page=N); older news sits in the archive view (?archiwum=1&page=N), both
+    ten a page, newest first. Paging stops once a page reaches before start.
+    The gas decisions page with ?page=N; the consultations fit on one page.
+    Those two give no date, so each article is read here for its
+    "Data publikacji", as fetch_content does."""
+    found: dict[str, Candidate] = {}
+    for params in ("page={}", "archiwum=1&page={}"):
+        for page in range(12):
+            seen, dates = _news(session, f"{NEWS}?{params.format(page)}", found, last_date=True)
+            if not seen or (dates and min(dates) < start):
+                break
+            time.sleep(0.5)
+    gas: dict[str, Candidate] = {}
+    for listing in (f"{GAS_LISTINGS[0]}?page={{}}", GAS_LISTINGS[1]):
+        for page in range(6):
+            before = len(gas)
+            for num, title, url in _links(session, listing.format(page), _GAS_ARTICLE):
+                sid = f"gas-ure-{num}"
+                if sid not in found and not is_routine("pl", title):
+                    gas.setdefault(sid, Candidate(sid, title[:300], None, url))
+            # Past the last page the site serves the last page again.
+            if len(gas) == before or "{}" not in listing:
+                break
+            time.sleep(0.5)
+    for c in gas.values():
+        try:
+            r = get_with_retry(session, c.url, timeout=45)
+        except CollectorError:
+            continue
+        m = _PUBLISHED.search(r.text)
+        c.publication_date = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
+        found[c.source_id] = c
+        time.sleep(0.5)
+    return f"{NEWS} (+archiwum) + {GAS_LISTINGS[0]} (paged) + {GAS_LISTINGS[1]}", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:

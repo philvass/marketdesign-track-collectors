@@ -89,3 +89,36 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:  # render sometimes returns the shell before hydration
         text = candidate.title + "\n\nSee the source URL for the full NERC notice."
     return text[:MAX_CONTENT_CHARS]
+
+
+NEWS_API = f"{BASE}/api/search/news"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the JSON search behind the newsroom (/api/search/news?pg=N, ten a
+    page, newest first) — plain GET, no rendering needed."""
+    from core import get_with_retry
+
+    found: dict[str, Candidate] = {}
+    for page in range(1, 40):
+        data = get_with_retry(session, f"{NEWS_API}?pg={page}", timeout=45).json()
+        days = []
+        for item in data.get("items") or []:
+            href = item.get("url") or ""
+            if not re.match(r"^/?newsroom/[A-Za-z0-9]", href):
+                continue
+            try:
+                day = datetime.strptime(item.get("dateDisplay") or "", "%B %d, %Y").date().isoformat()
+            except ValueError:
+                day = (item.get("date") or "")[:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            days.append(day)
+            title = " ".join((item.get("title") or "").split())
+            if len(title) < 12 or not (start <= day <= end):
+                continue
+            sid = f"nerc-{slugify(href.rstrip('/').split('/')[-1])}"
+            found.setdefault(sid, Candidate(sid, title, day, urljoin(BASE, href)))
+        if not days or min(days) < start or not data.get("hasMorePages"):
+            break
+    return f"{NEWS_API}?pg=N", list(found.values())
