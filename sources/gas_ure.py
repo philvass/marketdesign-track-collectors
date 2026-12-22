@@ -59,12 +59,17 @@ _DATE_NUM = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b")
 
 
 def _date(text: str) -> str | None:
-    m = _DATE_PL.search(text or "")
+    # A listing headline ends with its publication date; an earlier date in
+    # it is a deadline or term ("do 4 sierpnia 2036 r. 13 lipca 2026"), so
+    # the last date is the one wanted.
+    pl = list(_DATE_PL.finditer(text or ""))
+    m = pl[-1] if pl else None
     try:
         if m:
             return datetime(int(m.group(3)), PL_MONTHS[m.group(2).lower()],
                             int(m.group(1))).date().isoformat()
-        n = _DATE_NUM.search(text or "")
+        num = list(_DATE_NUM.finditer(text or ""))
+        n = num[-1] if num else None
         if n:
             return datetime(int(n.group(3)), int(n.group(2)), int(n.group(1))).date().isoformat()
     except (ValueError, KeyError):
