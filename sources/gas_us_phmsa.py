@@ -53,17 +53,28 @@ def _in_scope(title: str) -> bool:
     return bool(_PIPELINE_SERIES.search(title)) or names_gas(title)
 
 
-def discover(session):
+def discover(session, start=None, end=None, max_pages=1):
+    """The agency's 100 newest documents; for a backfill, a publication-date
+    window (start..end) read over up to `max_pages` pages."""
     params: list[tuple[str, str]] = [
         ("per_page", "100"), ("order", "newest"), ("conditions[agencies][]", AGENCY)]
     params += [("conditions[type][]", t) for t in ("RULE", "PRORULE", "NOTICE")]
     params += [("fields[]", f) for f in
                ("title", "type", "document_number", "html_url", "publication_date")]
-    r = get_with_retry(session, f"{FR_API}.json", timeout=60, params=params)
-    try:
-        rows = r.json().get("results") or []
-    except ValueError as exc:
-        raise UpstreamUnavailable(f"Federal Register API returned no JSON: {exc}")
+    if start:
+        params += [("conditions[publication_date][gte]", start),
+                   ("conditions[publication_date][lte]", end)]
+    rows: list[dict] = []
+    for page in range(1, max_pages + 1):
+        r = get_with_retry(session, f"{FR_API}.json", timeout=60,
+                           params=params + ([("page", str(page))] if page > 1 else []))
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise UpstreamUnavailable(f"Federal Register API returned no JSON: {exc}")
+        rows += data.get("results") or []
+        if not data.get("next_page_url"):
+            break
     if not rows:
         raise UpstreamUnavailable("Federal Register API listed no PHMSA documents")
     found: dict[str, Candidate] = {}
@@ -83,6 +94,12 @@ def discover(session):
         raise QuietRun("No gas pipeline-safety rule among the newest PHMSA documents",
                        seen=len(rows))
     return f"{FR_API}.json (agency: {AGENCY})", list(found.values())
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same API query with a publication-date window, paged."""
+    url, found = discover(session, start=start, end=end, max_pages=20)
+    return f"{url} {start}..{end}", found
 
 
 def fetch_content(session, candidate: Candidate) -> str:

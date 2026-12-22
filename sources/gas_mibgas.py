@@ -53,10 +53,12 @@ def _in_scope(title: str) -> bool:
     return bool(_CHANGE.search(title)) or is_tso_rule(title)
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
+    """The first PAGES pages; for a backfill, `pages` walks further and stops
+    once a page reaches back before `stop_before` (newest first)."""
     found: dict[str, Candidate] = {}
     seen = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         try:
             r = get_with_retry(session, LISTING, timeout=45, params={"page": str(page)})
         except CollectorError:
@@ -66,19 +68,24 @@ def discover(session):
         rows = BeautifulSoup(r.text, "html.parser").select("div.list-item")
         if not rows:
             break
+        days = []
         for row in rows:
             a = row.select_one('.title a[href*="/news/"]')
             if not a:
                 continue
             seen += 1
+            date_el = row.select_one(".date")
+            day = parse_date(date_el.get_text() if date_el else "")
+            if day:
+                days.append(day)
             title = " ".join(a.get_text(" ", strip=True).split())
             if len(title) < 10 or not _in_scope(title):
                 continue
             url = urljoin(BASE, a["href"])
-            date_el = row.select_one(".date")
             sid = f"gas-mibgas-{slugify(urlparse(url).path.rstrip('/').split('/')[-1], 70)}"
-            found.setdefault(sid, Candidate(
-                sid, title, parse_date(date_el.get_text() if date_el else ""), url))
+            found.setdefault(sid, Candidate(sid, title, day, url))
+        if stop_before and (not days or min(days) < stop_before):
+            break
     if not seen:
         raise UpstreamUnavailable("MIBGAS news page listed no items (layout may have changed)")
     if not found:
@@ -97,3 +104,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"MIBGAS news item yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news list with ?page=N (ten a page, newest first)."""
+    _, found = discover(session, pages=range(0, 40), stop_before=start)
+    return f"{LISTING}?page=N", found

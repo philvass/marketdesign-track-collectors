@@ -45,13 +45,28 @@ PARAMS = {
 _KEPT: set[str] = set()
 
 
-def discover(session):
-    r = get_with_retry(session, SEARCH, timeout=45, params=PARAMS,
+def _results(session, offset: int) -> list[dict]:
+    r = get_with_retry(session, SEARCH, timeout=45, params={**PARAMS, "e": str(offset)},
                        headers={"Accept": "application/json", "Referer": LISTING})
     try:
-        results = (r.json() or {}).get("Results") or []
+        return (r.json() or {}).get("Results") or []
     except ValueError:
         raise UpstreamUnavailable("Fluxys news search did not return JSON")
+
+
+def discover(session, pages=1, stop_before=None):
+    """The 40 newest news items; for a backfill, up to `pages` pages of 40
+    (the component's own offset e), stopping once a page reaches back before
+    `stop_before`."""
+    results = []
+    for page in range(pages):
+        batch = _results(session, page * int(PARAMS["p"]))
+        results += batch
+        if not stop_before or not batch:
+            break
+        days = [d for d in (_row_date(row) for row in batch) if d]
+        if not days or min(days) < stop_before:
+            break
     if not results:
         raise UpstreamUnavailable("Fluxys news search returned no results (component ids may have changed)")
     found: dict[str, Candidate] = {}
@@ -78,6 +93,11 @@ def discover(session):
     return LISTING, list(found.values())
 
 
+def _row_date(row: dict) -> str | None:
+    el = BeautifulSoup(row.get("Html") or "", "html.parser").select_one(".news-teaser__publish-date")
+    return parse_date(el.get_text()) if el else None
+
+
 def is_out_of_scope(candidate: Candidate) -> bool:
     # Discovery already judged title and teaser together.
     return candidate.source_id not in _KEPT and not is_tso_rule(candidate.title)
@@ -89,3 +109,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Fluxys news item yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news search component paged with its offset (40 a page)."""
+    _, found = discover(session, pages=15, stop_before=start)
+    return f"{SEARCH} (news component, offset paging)", found

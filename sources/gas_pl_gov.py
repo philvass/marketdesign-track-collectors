@@ -47,10 +47,10 @@ _SKIP = re.compile(r"konkurs\w*|rozmow\w+|gospodarzem|dołącz do|wizyt\w+|konfe
 _META: dict[str, str] = {}
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None, limit=MAX_ITEMS):
     found: dict[str, Candidate] = {}
     rows = 0
-    for page in range(1, PAGES + 1):
+    for page in (pages if pages is not None else range(1, PAGES + 1)):
         url = LISTING if page == 1 else f"{LISTING}?page={page}&size=10"
         try:
             r = get_with_retry(session, url, timeout=45)
@@ -59,6 +59,7 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days: list[str] = []
         for when in (soup.select_one("main") or soup).select("span.date"):
             li = when.find_parent("li")
             a = li.select_one('.title a[href^="/web/energia/"]') if li else None
@@ -66,6 +67,7 @@ def discover(session):
             if not a or not d:
                 continue
             rows += 1
+            page_days.append(f"{d.group(3)}-{d.group(2)}-{d.group(1)}")
             title = " ".join(a.get_text(" ", strip=True).split())
             intro = li.select_one(".intro")
             lead = " ".join(intro.get_text(" ", strip=True).split()) if intro else ""
@@ -75,11 +77,14 @@ def discover(session):
             _META[sid] = lead
             found.setdefault(sid, Candidate(sid, title, f"{d.group(3)}-{d.group(2)}-{d.group(1)}",
                                             urljoin(BASE, a["href"])))
+        # Backfill: newest first, so stop after the first page that reaches before the window.
+        if stop_before and (not page_days or min(page_days) < stop_before):
+            break
     if not rows:
         raise CollectorError("gov.pl energy ministry listing carried no dated items: markup changed")
     if not found:
         raise QuietRun(f"No gas item among the {rows} newest Polish energy ministry releases", seen=rows)
-    return LISTING, list(found.values())[:MAX_ITEMS]
+    return LISTING, list(found.values())[:limit]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -102,3 +107,11 @@ def fetch_content(session, candidate: Candidate) -> str:
              "(Note: gov.pl did not serve the article page; this record carries the title and the "
              "ministry's published lead. Full text at the source URL.)"]
     return "\n\n".join(p for p in parts if p)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same listing with ?page=N&size=10, newest first, until a
+    page reaches before the window (as sources/pl_gov.py); the runner filters
+    by date."""
+    url, found = discover(session, pages=range(1, 80), stop_before=start, limit=None)
+    return f"{url}?page=N&size=10 (gas filter)", found

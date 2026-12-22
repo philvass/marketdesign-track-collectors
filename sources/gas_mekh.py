@@ -57,7 +57,7 @@ def _sid(slug: str) -> str:
     return f"gas-mekh-{slugify(slug, 140)}"
 
 
-def _index(session) -> tuple[list[Candidate], int]:
+def _index(session, floor: str | None = None) -> tuple[list[Candidate], int]:
     r = get_with_retry(session, INDEX, params={"lang": "hu"},
                        headers={"Accept": "application/json"}, timeout=60)
     try:
@@ -66,7 +66,7 @@ def _index(session) -> tuple[list[Candidate], int]:
         raise UpstreamUnavailable("MEKH page index did not return JSON")
     if not isinstance(rows, list) or not rows:
         raise CollectorError("MEKH page index is empty: API changed")
-    floor = (date.today() - timedelta(days=INDEX_DAYS)).isoformat()
+    floor = floor or (date.today() - timedelta(days=INDEX_DAYS)).isoformat()
     out = []
     for row in rows:
         name = " ".join(str(row.get("name") or "").split())
@@ -150,3 +150,36 @@ def fetch_content(session, candidate: Candidate) -> str:
         text += ("\n\nMegjegyzés: az oldal teljes szövege a forrásoldalon olvasható; itt a cím és a bevezető áll. "
                  "(Note: only the title and lead were available; full text at the source URL.)")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the page index carries every page with its date (one request);
+# the news side is the site's section search on the same backend that
+# sources/mekh.py uses (press section, date window tol/ig, ten a page).
+SEARCH_SECTION = f"{API}/search-rovat/hu"
+PRESS_SECTION = "3b08ad9e-31e9-473e-aa31-a6af08784d2c"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the whole page index from `start`, and the press section between start and end, paged."""
+    found: dict[str, Candidate] = {}
+    for c in _index(session, floor=start)[0]:
+        found.setdefault(c.source_id, c)
+    page, pages = 0, 1
+    while page < min(pages, 50):
+        r = get_with_retry(session, SEARCH_SECTION, timeout=45, headers={"Accept": "application/json"},
+                           params={"rovat": PRESS_SECTION, "pageNumber": str(page), "tol": start, "ig": end})
+        data = r.json()
+        pages = int(data.get("totalPages") or 0)
+        for hit in data.get("data") or []:
+            slug, day = hit.get("slug"), (hit.get("publicationDate") or "")[:10]
+            title = " ".join((hit.get("title") or "").split())
+            lead = _plain(hit.get("lead") or "")
+            if not slug or not title or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            if not (start <= day <= end) or not names_gas("hu", f"{title} {lead}") or is_routine("hu", title):
+                continue
+            sid = _sid(slug)
+            _LEADS[sid] = lead
+            found.setdefault(sid, Candidate(sid, title, day, SITE + slug))
+        page += 1
+    return f"{INDEX} + {SEARCH_SECTION}?rovat=Sajtó&tol={start}&ig={end}", list(found.values())

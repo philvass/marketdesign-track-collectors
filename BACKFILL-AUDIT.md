@@ -90,3 +90,18 @@ gas_acer live reads one page (pager is `page=,N`). Fixed: CERA decision dates
 split over lines; OTE volume/record notices now dropped.
 Exploration incidents: gov.ie bot check tripped for ~15 min (ie_gov now ~6
 requests, 3 s apart); EPEX firewall blocked this machine for some hours.
+
+## Third round (22 Dec 2026): 22 gas paging sources; ACM moved to the sitemap
+
+`discover_archive()` added to the 22 gas sources whose listings stop short of
+January; live discovery compared old vs new for every refactored module
+(identical). Gaps: gas_us_rrc misses rulemakings adopted Mar–Nov 2026 (on
+neither page); gas_econtrol press page holds only the running year; gas_snam
+read from its sitemap (no listing pages).
+
+ACM: robots.txt disallows `/nl/zoeken`, the search the live power and gas
+collectors read (and the power archive reader used in the August pilot and the
+July run). Both live collectors and both archive readers now read the sitemap:
+publication pages edited in the last 7 days (live) or since the window's start
+(archive). A live page whose own date is within 30 days of its edit is dated by
+the edit; an older page that was only touched up keeps its own date.

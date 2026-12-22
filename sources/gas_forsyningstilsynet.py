@@ -118,3 +118,27 @@ def fetch_content(session, candidate: Candidate) -> str:
         except CollectorError:
             pass
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: every sitemap news item and consultation whose /<year>/<month>/
+    address falls in the window, without the live cap (as
+    sources/forsyningstilsynet.py); dated on fetch, as live. Same gas filter
+    and source ids."""
+    r = get_with_retry(session, SITEMAP, timeout=60)
+    if not r.content.strip():
+        raise UpstreamUnavailable("Forsyningstilsynet sitemap returned an empty response")
+    found: dict[str, Candidate] = {}
+    for node in ET.fromstring(r.content).iter(f"{_NS}url"):
+        loc = (node.findtext(f"{_NS}loc") or "").strip()
+        m = _ITEM.match(loc)
+        month = _MONTHS.get(m.group(3)) if m else None
+        if not month or not (start[:7] <= f"{m.group(2)}-{month:02d}" <= end[:7]):
+            continue
+        slug = m.group(4)
+        if not _GAS_SLUG.search(slug) or is_local_noise(slug.replace("-", " ")):
+            continue
+        kind = "Høring" if "hoeringer" in m.group(1) else "Nyhed"
+        sid = f"gas-forsyningstilsynet-{slugify(slug, max_len=140)}"
+        found.setdefault(sid, Candidate(sid, f"{kind}: {slug.replace('-', ' ')}", None, loc))
+    return f"{SITEMAP} (by address month, gas filter)", list(found.values())

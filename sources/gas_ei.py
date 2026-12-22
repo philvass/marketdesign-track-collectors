@@ -38,10 +38,10 @@ MAX_ITEMS = 20
 _DATE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
 
 
-def discover(session):
+def discover(session, pages=PAGES, max_items=MAX_ITEMS, dates_out=None):
     found: dict[str, Candidate] = {}
     seen = 0
-    for n, page in enumerate(PAGES):
+    for n, page in enumerate(pages):
         try:
             r = get_with_retry(session, page, timeout=60)
         except CollectorError:
@@ -60,17 +60,19 @@ def discover(session):
             lead = li.select_one(".ei-search-result-news__description")
             lead = " ".join(lead.get_text(" ", strip=True).split()) if lead else ""
             m = _DATE.search(day.get_text() if day else "") or _DATE.search(href)
+            if m and dates_out is not None:
+                dates_out.append("-".join(m.groups()))
             if not title or is_local_noise(title) or not names_gas_local(title):
                 continue
             sid = f"gas-ei-{slugify(href.rstrip('/').split('/')[-1])}"
             found.setdefault(sid, Candidate(sid, title, "-".join(m.groups()) if m else None, href))
-            if len(found) >= MAX_ITEMS:
+            if len(found) >= max_items:
                 break
     if not seen:
         raise CollectorError("Ei news search listed no items: markup or search form changed")
     if not found:
         raise QuietRun("No gas item among the Ei news that mention gas", seen=seen)
-    return PAGES[0], list(found.values())
+    return pages[0], list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -89,3 +91,23 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Ei page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same "gas" search, which lists newest first, walked by
+    startAtHit in steps of ten until a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for hit in range(0, 400, 10):
+        dates: list[str] = []
+        try:
+            _, batch = discover(session, pages=(f"{LISTING}?query=gas&startAtHit={hit}",),
+                                max_items=100000, dates_out=dates)
+        except QuietRun:
+            batch = []
+        except CollectorError:
+            break                      # past the last hit the search lists nothing
+        for c in batch:
+            found.setdefault(c.source_id, c)
+        if not dates or min(dates) < start:
+            break
+    return f"{LISTING}?query=gas&startAtHit=N (gas filter)", list(found.values())

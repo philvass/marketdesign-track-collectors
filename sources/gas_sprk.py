@@ -40,31 +40,46 @@ MAX_ITEMS = 15
 _ITEM = re.compile(r"/lv/jaunums/([^/?#]+)")
 
 
-def discover(session):
+def discover(session, pages=(0,), stop_before=None, limit=MAX_ITEMS):
+    """The first page of the filtered listing; for a backfill, `pages` walks
+    the listing's own &page=N pager and stops once a page reaches back before
+    `stop_before`."""
     found: dict[str, Candidate] = {}
     rows_seen = 0
-    r = get_with_retry(session, LISTING, timeout=45)
-    soup = BeautifulSoup(r.text, "html.parser")
-    for row in soup.select(".views-row"):
-        a = row.select_one("h2 a[href]")
-        m = _ITEM.search(a["href"]) if a else None
-        if not m:
-            continue
-        rows_seen += 1
-        title = " ".join(a.get_text(" ", strip=True).split())
-        if is_local_noise(title):
-            continue
-        stamp = row.select_one("time[datetime]")
-        day = (stamp["datetime"][:10] if stamp else "")
-        sid = f"gas-sprk-{slugify(m.group(1))}"
-        found.setdefault(sid, Candidate(
-            sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
-            urljoin(BASE, a["href"])))
+    for page in pages:
+        url = LISTING if page == 0 else f"{LISTING}&page={page}"
+        try:
+            r = get_with_retry(session, url, timeout=45)
+        except CollectorError:
+            if page == 0:
+                raise
+            break
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for row in soup.select(".views-row"):
+            a = row.select_one("h2 a[href]")
+            m = _ITEM.search(a["href"]) if a else None
+            if not m:
+                continue
+            rows_seen += 1
+            title = " ".join(a.get_text(" ", strip=True).split())
+            stamp = row.select_one("time[datetime]")
+            day = (stamp["datetime"][:10] if stamp else "")
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                days.append(day)
+            if is_local_noise(title):
+                continue
+            sid = f"gas-sprk-{slugify(m.group(1))}"
+            found.setdefault(sid, Candidate(
+                sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
+                urljoin(BASE, a["href"])))
+        if not stop_before or not days or min(days) < stop_before:
+            break
     if not rows_seen:
         raise CollectorError("SPRK gas news listing showed no article cards: markup or filter changed")
     if not found:
         raise QuietRun("Only market reviews in the SPRK gas listing this run", seen=rows_seen)
-    return LISTING, list(found.values())[:MAX_ITEMS]
+    return LISTING, list(found.values())[:limit]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -77,3 +92,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"SPRK page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the filtered listing's &page=N pager, newest first."""
+    _, found = discover(session, pages=range(0, 40), stop_before=start, limit=100000)
+    return f"{LISTING}&page=N", found

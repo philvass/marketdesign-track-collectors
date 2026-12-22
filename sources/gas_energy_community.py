@@ -55,14 +55,16 @@ def _clean(raw) -> str:
                                   .get_text(" ", strip=True)).split())
 
 
-def discover(session):
-    r = get_with_retry(session, API, timeout=60, headers={"Accept": "application/json"})
+def discover(session, url=API, rows_out=None):
+    r = get_with_retry(session, url, timeout=60, headers={"Accept": "application/json"})
     try:
         results = r.json().get("results")
     except ValueError:
         raise UpstreamUnavailable("Energy Community news endpoint did not return JSON")
     if not isinstance(results, list) or not results:
         raise CollectorError("Energy Community news endpoint returned no results: API changed")
+    if rows_out is not None:
+        rows_out.extend(results)
 
     found: dict[str, Candidate] = {}
     parsed = 0
@@ -104,3 +106,25 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Energy Community article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same endpoint with offset paging, 100 a page, newest first
+    (as sources/energy_community.py)."""
+    found: dict[str, Candidate] = {}
+    base = API.replace("limit=40", "limit=100")
+    for page in range(10):
+        url = base.replace("offset=0", f"offset={page * 100}")
+        rows: list = []
+        try:
+            _, batch = discover(session, url=url, rows_out=rows)
+        except QuietRun:
+            batch = []
+        except CollectorError:
+            break                   # past the last item the endpoint returns no results
+        days = [str(row.get("date") or "")[:10] for row in rows]
+        for c in batch:
+            found.setdefault(c.source_id, c)
+        if len(rows) < 100 or not days or min(days) < start:
+            break
+    return f"{base} (offset paging, gas filter)", list(found.values())

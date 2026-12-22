@@ -70,10 +70,12 @@ def _in_scope(title: str) -> bool:
     return not (_CARBON_ONLY.search(title) and not _GAS_OR_RULES.search(title))
 
 
-def discover(session):
+def discover(session, years=None):
     today = date.today()
     rows: list[dict] = []
-    for year in [today.year] + ([today.year - 1] if today.month == 1 else []):
+    if years is None:
+        years = [today.year] + ([today.year - 1] if today.month == 1 else [])
+    for year in years:
         rows += _rows(session, year)
     if not rows:
         raise UpstreamUnavailable("ICE Endex circulars service returned no rows")
@@ -121,3 +123,10 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ICE Endex circular yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the circulars service returns a whole year in one request
+    (max=200); read each year of the window, the runner filters by date."""
+    _, found = discover(session, years=range(int(start[:4]), int(end[:4]) + 1))
+    return f"{API}?circularType={CIRCULAR_TYPE}&year=YYYY", found
