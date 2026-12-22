@@ -27,7 +27,7 @@ BASE = "https://www.acer.europa.eu"
 SEARCH = f"{BASE}/documents/search?f%5B0%5D=area%3A46"
 # The search shows nine documents a page. Its pager is "&page=,N" ("&page=N"
 # returns the first page again); live runs read the first page only.
-PAGES = 1
+PAGES = 2   # two pages: the first alone missed decisions on busy days
 
 _DATE = re.compile(r"\b(\d{2})\.(\d{2})\.(20\d{2})\b")
 _DESCRIPTIONS: dict[str, str] = {}
