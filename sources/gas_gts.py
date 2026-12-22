@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, html_to_text,
+from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, get_with_retry, html_to_text,
                   slugify, MAX_CONTENT_CHARS)
 from sources.gas_common import REGION  # noqa: F401
 from sources.gas_common_tso import is_tso_rule, read_document, rss_items
@@ -70,3 +70,32 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"GTS news item yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the feed holds the newest fifteen items; the server-rendered news
+# list (/en/news, ten cards a page, newest first) pages with ?page=N, the
+# address of its own "Load more" button.
+LISTING = f"{BASE}/en/news"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: /en/news?page=N until a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for page in range(1, 40):
+        r = get_with_retry(session, LISTING if page == 1 else f"{LISTING}?page={page}", timeout=45)
+        days = []
+        for a in BeautifulSoup(r.text, "html.parser").select('a.card-news-detail[href^="/en/news/"]'):
+            head = a.find(["h2", "h3"])
+            stamp = a.find("time", attrs={"datetime": True})
+            day = stamp["datetime"][:10] if stamp else None
+            if day:
+                days.append(day)
+            title = " ".join(head.get_text(" ", strip=True).split()) if head else ""
+            if not title or not is_tso_rule(title):
+                continue
+            slug = a["href"].rstrip("/").split("/")[-1]
+            sid = f"gas-gts-{slugify(slug, 70)}"
+            found.setdefault(sid, Candidate(sid, title, day, BASE + a["href"]))
+        if not days or min(days) < start:
+            break
+    return f"{LISTING}?page=N", list(found.values())

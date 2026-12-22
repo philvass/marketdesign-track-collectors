@@ -61,14 +61,16 @@ _NOISE = re.compile(
 _META: dict[str, dict] = {}
 
 
-def discover(session):
-    r = get_with_retry(session, SEARCH, timeout=45)
+def discover(session, url=None, limit=MAX_ITEMS, rows_out=None):
+    r = get_with_retry(session, url or SEARCH, timeout=45)
     try:
         results = r.json().get("results")
     except ValueError:
         raise UpstreamUnavailable("GOV.UK search API did not return JSON")
     if not results:
         raise CollectorError("GOV.UK search API returned no DESNZ results: query or format changed")
+    if rows_out is not None:
+        rows_out.extend(results)
 
     found: dict[str, Candidate] = {}
     for item in results:
@@ -83,11 +85,11 @@ def discover(session):
         _META[sid] = {"path": link, "kind": item.get("content_store_document_type") or ""}
         found.setdefault(sid, Candidate(sid, title, (item.get("public_timestamp") or "")[:10] or None,
                                         BASE + link))
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= limit:
             break
     if not found:
         raise QuietRun("No gas item among the latest 150 DESNZ publications", seen=len(results))
-    return SEARCH, list(found.values())
+    return url or SEARCH, list(found.values())
 
 
 def _text(html: str | None) -> str:
@@ -128,3 +130,28 @@ def fetch_content(session, candidate: Candidate) -> str:
         if body:
             parts.append(f"--- {pdf['title']} ---\n{body}")
     return "\n\n".join(parts)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same search with a public_timestamp window, 100 a page
+    (as sources/desnz.py).
+
+    public_timestamp moves when a page is substantively updated, so an item
+    first published in the window but updated after it is not found here.
+    """
+    found: dict[str, Candidate] = {}
+    window = SEARCH.replace("count=150", "count=100") + f"&filter_public_timestamp=from:{start},to:{end}"
+    for page in range(20):
+        url = window if page == 0 else f"{window}&start={page * 100}"
+        rows: list = []
+        try:
+            _, batch = discover(session, url=url, limit=100000, rows_out=rows)
+        except QuietRun:
+            batch = []
+        except CollectorError:
+            break               # past the last result GOV.UK returns an empty list
+        for c in batch:
+            found.setdefault(c.source_id, c)
+        if len(rows) < 100:
+            break
+    return f"{window} (paged, gas filter)", list(found.values())

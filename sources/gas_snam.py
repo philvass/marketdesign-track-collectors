@@ -20,6 +20,8 @@ documents, read with a plain request.
 """
 from __future__ import annotations
 
+import re
+import time
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -129,3 +131,42 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Snam article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+SITEMAP = f"{BASE}/sitemap.xml"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the rendered list holds only the ten newest items, so the
+    articles are found in the site's sitemap (/it/i-nostri-business/news/<year>/),
+    and each article's JSON twin gives its title and publication date. The
+    sitemap is not in robots.txt but is not disallowed; the models are read
+    with a pause between them."""
+    r = get_with_retry(session, SITEMAP, timeout=90)
+    years = "|".join(str(y) for y in range(int(start[:4]), int(end[:4]) + 1))
+    urls = sorted(set(re.findall(
+        rf"<loc>({re.escape(BASE + _NEWS_PATH)}(?:{years})/[^<]+\.html)</loc>", r.text)))
+    if not urls:
+        raise UpstreamUnavailable("Snam sitemap listed no commercial news for the window")
+    found: dict[str, Candidate] = {}
+    for i, url in enumerate(urls):
+        if i:
+            time.sleep(1.5)
+        try:
+            fragment = _fragment(get_with_retry(session, url.removesuffix(".html") + ".model.json",
+                                                timeout=45, headers={"Accept": "application/json"}).json())
+        except (CollectorError, ValueError):
+            continue
+        if not fragment:
+            continue
+        published = ((fragment.get("elements") or {}).get("datePublication") or {}).get("value")
+        title = " ".join(str(fragment.get("pageTitle") or "").split())
+        if not isinstance(published, (int, float)) or len(title) < 10 or not is_tso_rule(title):
+            continue
+        day = datetime.fromtimestamp(published / 1000, tz=timezone.utc).date().isoformat()
+        if not (start <= day <= end):
+            continue
+        slug = urlparse(url).path.rstrip("/").split("/")[-1].removesuffix(".html")
+        sid = f"gas-snam-{slugify(slug, 70)}"
+        found.setdefault(sid, Candidate(sid, title, day, url))
+    return f"{SITEMAP} ({_NEWS_PATH}<year>/) + article models", list(found.values())

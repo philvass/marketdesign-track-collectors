@@ -135,3 +135,48 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"KEVR news page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the site's own pager link for the news list, fifty a page (as in
+# sources/kevr.py), and each window year's whole decision page.
+NEWS_PAGE = (BASE + "index.php?mact=News,m14562,default,1&m14562category=news&m14562summarytemplate=news"
+             "&m14562number=50&m14562detailpage=65&m14562pagenumber={page}&m14562returnid=65&page=65")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: news pages newest first until a page ends before the window,
+    plus every decision of each window year (same filters and ids as discover)."""
+    found: dict[str, Candidate] = {}
+    for page in range(1, 21):
+        soup = BeautifulSoup(get_with_retry(session, NEWS_PAGE.format(page=page), timeout=45).text,
+                             "html.parser")
+        days = []
+        for box in soup.select(".news-container-custom"):
+            a = box.select_one(".NewsSummaryLink a[href]")
+            m = _NEWS_ID.search(a["href"]) if a else None
+            if not m:
+                continue
+            when = box.select_one(".NewsSummaryPostdate")
+            d = _DATE.search(when.get_text() if when else "")
+            day = _iso(*d.groups()) if d else None
+            if day:
+                days.append(day)
+            title = " ".join((a.get("title") or a.get_text(" ", strip=True)).split())
+            if not title or not _wanted(title):
+                continue
+            found.setdefault(f"gas-kevr-news-{m.group(1)}",
+                             Candidate(f"gas-kevr-news-{m.group(1)}", title, day, a["href"]))
+        if not days or min(days) < start:
+            break
+    for year in range(int(start[:4]), int(end[:4]) + 1):
+        soup = BeautifulSoup(get_with_retry(session, DECISIONS.format(year=year), timeout=60).text,
+                             "html.parser")
+        for a in soup.select("a.pdf[href], .content-custom a[href$='.pdf']"):
+            title = " ".join(a.get_text(" ", strip=True).split())
+            m = _DECISION.search(title)
+            if not m or _INDIVIDUAL.match(re.sub(r"\s+", "", m.group(1))) or not _wanted(title):
+                continue
+            sid = f"gas-kevr-res-{m.group(5)}-{slugify(a['href'].split('/')[-1].rsplit('.', 1)[0])}"
+            found.setdefault(sid, Candidate(sid, title[:300], _iso(m.group(3), m.group(4), m.group(5)),
+                                            urljoin(BASE, a["href"])))
+    return f"{NEWS_PAGE.format(page='N')} + {DECISIONS}", list(found.values())

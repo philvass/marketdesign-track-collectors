@@ -75,12 +75,31 @@ def _clean(li) -> str:
     return " ".join(li.get_text(" ", strip=True).split()).lstrip("- –").strip()
 
 
-def discover(session):
-    r = get_with_retry(session, LISTING, timeout=60)
-    soup = BeautifulSoup(r.text, "html.parser")
-    found: dict[str, Candidate] = {}
+def _archive_entries(soup):
+    """The same pairs from the archive page, where each rulemaking is a <ul>
+    of "<strong>Label:</strong> value" items under a chapter heading."""
+    chapter = None
+    for el in soup.find_all(["h4", "ul"]):
+        if el.name == "h4":
+            m = re.match(r"\s*Chapter\s+(\d+)", el.get_text(" ", strip=True))
+            chapter = m.group(1) if m else None
+            continue
+        if chapter is None:
+            continue
+        pairs = {}
+        for li in el.find_all("li", recursive=False):
+            strong = li.find("strong")
+            if strong is None:
+                continue
+            label = " ".join(strong.extract().get_text(" ", strip=True).lower().rstrip(":").split())
+            pairs[label.rstrip(":").strip()] = li
+        if pairs:
+            yield chapter, pairs
+
+
+def _collect(entries, found: dict) -> int:
     seen = 0
-    for chapter, pairs in _entries(soup):
+    for chapter, pairs in entries:
         title_li = pairs.get("rule title & contact person")
         title = _CONTACT.sub("", _clean(title_li)) if title_li else ""
         if len(title) < 6:
@@ -101,6 +120,14 @@ def discover(session):
             sid = f"{PREFIX}-{slugify(url.rsplit('/', 1)[-1].rsplit('.', 1)[0], 70)}"
             found.setdefault(sid, Candidate(
                 sid, f"RRC {kind}, 16 TAC chapter {chapter} ({area}): {title}"[:300], day, url))
+    return seen
+
+
+def discover(session):
+    r = get_with_retry(session, LISTING, timeout=60)
+    soup = BeautifulSoup(r.text, "html.parser")
+    found: dict[str, Candidate] = {}
+    seen = _collect(_entries(soup), found)
     if not seen:
         raise CollectorError("RRC proposed-rules page listed no rulemaking: layout may have changed")
     if not found:
@@ -117,3 +144,19 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"RRC rule PDF carries no text layer: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+ARCHIVE = f"{LISTING}proposed-rules-archive-august-2022-february-2026/"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the open proposals page plus the commission's archive page
+    (rulemakings of August 2022 to February 2026, mostly adopted). Rulemakings
+    adopted from March 2026 on and no longer open are on neither page."""
+    found: dict[str, Candidate] = {}
+    soup = BeautifulSoup(get_with_retry(session, LISTING, timeout=60).text, "html.parser")
+    _collect(_entries(soup), found)
+    soup = BeautifulSoup(get_with_retry(session, ARCHIVE, timeout=60).text, "html.parser")
+    if not _collect(_archive_entries(soup), found):
+        raise CollectorError("RRC proposed-rules archive listed no rulemaking: layout may have changed")
+    return f"{LISTING} + {ARCHIVE}", [c for c in found.values() if start <= c.publication_date <= end]

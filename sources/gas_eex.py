@@ -50,7 +50,9 @@ _CHANGE = re.compile(
     r"rules and regulations|amendments?)\b", re.I)
 _NOISE = re.compile(
     r"\b(final settlement prices?|settlement prices?|market mak\w+|tender|price list|"
-    r"incentive schemes?|reminder|volumes?|maintenance|webinar|workshop|training)\b", re.I)
+    r"incentive schemes?|reminder|volumes?|maintenance|webinar|workshop|training|"
+    r"records?|statistics?|turnover|trading results|results of|monthly report|market data|"
+    r"data alert)\b", re.I)
 
 _PDF: dict[str, str] = {}
 _TEASER: dict[str, str] = {}
@@ -71,51 +73,66 @@ def _news_id(url: str) -> str | None:
     return None
 
 
-def discover(session):
+def discover(session, start="", end="", max_pages=1):
+    """The newest page of each subject search; for a backfill, a date window
+    (fromDate/toDate, as sources/eex.py) whose pager is followed up to `max_pages`."""
     found: dict[str, Candidate] = {}
     seen: set[str] = set()
     rows_read = 0
     for n, subject in enumerate(SUBJECTS):
-        try:
-            r = get_with_retry(session, LISTING, timeout=45, params={
-                "tx_news_pi1[search][subject]": subject,
-                "tx_news_pi1[search][filteredCategories]": CATEGORY,
-                "tx_news_pi1[search][fromDate]": "",
-                "tx_news_pi1[search][toDate]": ""})
-        except CollectorError:
-            if n == 0:
-                raise
-            continue
-        for row in BeautifulSoup(r.text, "html.parser").select("tr"):
-            a = row.select_one('a[href*="/newsroom/detail"]')
-            if not a:
-                continue
-            rows_read += 1
-            url = urljoin(BASE, a["href"])
-            uid = _news_id(url)
-            if not uid or uid in seen:
-                continue
-            seen.add(uid)
-            title = _PREFIX.sub("", " ".join((a.get("title") or a.get_text(" ", strip=True)).split()))
-            if len(title) < 12 or not _in_scope(title):
-                continue
-            time_el = row.find("time")
-            sid = f"gas-eex-{uid}"
-            found[sid] = Candidate(
-                sid, title,
-                parse_date((time_el.get("datetime") or time_el.get_text()) if time_el else ""), url)
-            pdf = row.select_one('a[href*="/fileadmin/"]')
-            if pdf:
-                _PDF[sid] = urljoin(BASE, pdf["href"])
-            teaser = row.find("p")
-            if teaser:
-                _TEASER[sid] = " ".join(teaser.get_text(" ", strip=True).split())
+        url, params = LISTING, {
+            "tx_news_pi1[search][subject]": subject,
+            "tx_news_pi1[search][filteredCategories]": CATEGORY,
+            "tx_news_pi1[search][fromDate]": start,
+            "tx_news_pi1[search][toDate]": end}
+        for _ in range(max_pages):
+            try:
+                r = get_with_retry(session, url, timeout=45, params=params)
+            except CollectorError:
+                if n == 0 and params:
+                    raise
+                break
+            soup = BeautifulSoup(r.text, "html.parser")
+            rows_read += _read_rows(soup, found, seen)
+            nxt = soup.select_one('li.next a[href*="currentPage"]')
+            if not nxt:
+                break
+            url, params = urljoin(BASE, nxt["href"]), None
     if not rows_read:
         raise UpstreamUnavailable("EEX news table listed no customer information (layout may have changed)")
     if not found:
         raise QuietRun(f"no gas product or rule notice among {len(seen)} EEX customer-information items",
                        seen=len(seen))
     return f"{LISTING} (Customer Information, subject search)", list(found.values())
+
+
+def _read_rows(soup, found: dict, seen: set) -> int:
+    rows_read = 0
+    for row in soup.select("tr"):
+        a = row.select_one('a[href*="/newsroom/detail"]')
+        if not a:
+            continue
+        rows_read += 1
+        url = urljoin(BASE, a["href"])
+        uid = _news_id(url)
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        title = _PREFIX.sub("", " ".join((a.get("title") or a.get_text(" ", strip=True)).split()))
+        if len(title) < 12 or not _in_scope(title):
+            continue
+        time_el = row.find("time")
+        sid = f"gas-eex-{uid}"
+        found[sid] = Candidate(
+            sid, title,
+            parse_date((time_el.get("datetime") or time_el.get_text()) if time_el else ""), url)
+        pdf = row.select_one('a[href*="/fileadmin/"]')
+        if pdf:
+            _PDF[sid] = urljoin(BASE, pdf["href"])
+        teaser = row.find("p")
+        if teaser:
+            _TEASER[sid] = " ".join(teaser.get_text(" ", strip=True).split())
+    return rows_read
 
 
 def is_out_of_scope(candidate: Candidate) -> bool:
@@ -141,3 +158,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 300:
         raise CollectorError(f"EEX customer information yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: each subject search over the window, following its pager."""
+    url, found = discover(session, start=start, end=end, max_pages=15)
+    return f"{url} {start}..{end}", found

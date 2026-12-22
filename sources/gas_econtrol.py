@@ -98,7 +98,7 @@ def _wanted(title: str) -> bool:
     return bool(_GAS.search(title)) and not _RETAIL.search(title) and not is_noise(title)
 
 
-def _drafts(session) -> tuple[list[Candidate], int]:
+def _drafts(session, cap=MAX_DRAFTS, open_only=True) -> tuple[list[Candidate], int]:
     r = get_with_retry(session, DRAFTS, timeout=60)
     soup = BeautifulSoup(r.text, "html.parser")
     sections = soup.select("div.journal-content-article[data-analytics-asset-id]")
@@ -110,7 +110,7 @@ def _drafts(session) -> tuple[list[Candidate], int]:
         text = html_to_text(sec)
         pdfs = [a["href"] for a in sec.find_all("a", href=True)
                 if re.search(r"\.pdf(/|\?|$)|-pdf$", a["href"], re.I)]
-        if not title or not pdfs or not _wanted(title) or _closed(" ".join(text.split())):
+        if not title or not pdfs or not _wanted(title) or (open_only and _closed(" ".join(text.split()))):
             continue
         sid = f"gas-econtrol-entwurf-{sec['data-analytics-asset-id']}"
         stamp = re.search(r"[?&]t=(\d{13})\b", pdfs[0])
@@ -118,12 +118,12 @@ def _drafts(session) -> tuple[list[Candidate], int]:
                if stamp else None)
         _SECTIONS[sid] = {"text": text, "pdf": urljoin(BASE, pdfs[0])}
         out.append(Candidate(sid, title, day, f"{DRAFTS}#{sec['data-analytics-asset-id']}"))
-        if len(out) >= MAX_DRAFTS:
+        if len(out) >= cap:
             break
     return out, len(sections)
 
 
-def _press(session) -> tuple[list[Candidate], int]:
+def _press(session, cap=MAX_PRESS) -> tuple[list[Candidate], int]:
     r = get_with_retry(session, PRESS, timeout=60)
     soup = BeautifulSoup(r.text, "html.parser")
     links = soup.find_all("a", href=_PRESS_HREF)
@@ -143,7 +143,7 @@ def _press(session) -> tuple[list[Candidate], int]:
         url = (f"{BASE}/aktuelle-pressemeldungen/-/asset_publisher/{m.group(1)}/content/"
                f"{m.group(2)}?p_r_p_assetEntryId={m.group(3)}")
         found[sid] = Candidate(sid, title, _first_date(stated.group(1)) if stated else None, url)
-        if len(found) >= MAX_PRESS:
+        if len(found) >= cap:
             break
     return list(found.values()), len(links)
 
@@ -192,3 +192,22 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 300:
         raise CollectorError(f"E-Control release yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same two pages without the caps, closed drafts included.
+    The press page holds every release of the running year and the drafts
+    page every section still online, so nothing further back is listed (a
+    window in an earlier year finds only what is still on these pages). Both
+    are undated on the listing and dated on fetch (DATE_REFINED_ON_FETCH)."""
+    found, errors = [], []
+    for name, route in (("Begutachtungsentwürfe", lambda s: _drafts(s, cap=10**6, open_only=False)),
+                        ("Pressemeldungen", lambda s: _press(s, cap=10**6))):
+        try:
+            items, _ = route(session)
+            found.extend(items)
+        except CollectorError as exc:
+            errors.append(f"{name}: {exc}")
+    if errors and not found:
+        raise UpstreamUnavailable("E-Control yielded nothing. " + " | ".join(errors)[:300])
+    return f"{DRAFTS} + {PRESS} (all sections, whole year)", found

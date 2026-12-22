@@ -134,3 +134,35 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 300:
         raise CollectorError(f"ERÚ page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+NEWS = f"{BASE}/aktuality"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the "Aktuality" listing (the feed's and the consultations'
+    common archive) filtered to the gas sector (odvetvi[3]=3), ten a page,
+    newest first, each row dated; walked by ?page=N until a page ends before
+    the window."""
+    found: dict[str, Candidate] = {}
+    for page in range(40):
+        r = get_with_retry(session, NEWS, timeout=45, params={"odvetvi[3]": "3", "page": page})
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for row in (soup.find("main") or soup).select(".views-row-fieldset-content"):
+            a, when = row.select_one("h3 a[href]"), row.select_one(".summary-date")
+            m = _DATE.search(when.get_text(" ", strip=True)) if when else None
+            if a is None or not m:
+                continue
+            day = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            if not (start <= day <= end) or not _wanted(title):
+                continue
+            if "konzultační proces" in row.get_text(" ", strip=True).lower():
+                title = f"Veřejná konzultace ERÚ: {title}"
+            url = urljoin(BASE, a["href"])
+            found.setdefault(_sid(url), Candidate(_sid(url), title, day, url))
+        if not days or min(days) < start:
+            break
+    return f"{NEWS}?odvetvi[3]=3&page=N (gas filter)", list(found.values())

@@ -48,7 +48,7 @@ SELECT DISTINCT ?celex ?date ?title WHERE {
         cdm:expression_uses_language <http://publications.europa.eu/resource/authority/language/ENG> ;
         cdm:expression_title ?title .
   FILTER(STRSTARTS(STR(?celex), "3"))
-  FILTER(?date >= "%s"^^xsd:date)
+  FILTER(?date >= "%s"^^xsd:date)%s
   FILTER(CONTAINS(LCASE(STR(?title)), "natural gas")
       || CONTAINS(LCASE(STR(?title)), "gas storage")
       || CONTAINS(LCASE(STR(?title)), "gas supply")
@@ -69,10 +69,11 @@ _OFF_TOPIC = re.compile(
 _CELEX = re.compile(r"CELEX(?::|=|%3A)([0-9A-Z()]+)", re.I)
 
 
-def discover(session):
-    since = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
+def discover(session, since=None, until=None, limit=LIMIT):
+    since = since or (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
+    upper = f'\n  FILTER(?date <= "{until}"^^xsd:date)' if until else ""
     u = f"{SPARQL}?" + urllib.parse.urlencode({
-        "query": QUERY % (since, LIMIT), "format": "application/sparql-results+json"})
+        "query": QUERY % (since, upper, limit), "format": "application/sparql-results+json"})
     r = get_with_retry(session, u, timeout=120)
     if not r.content.strip():
         raise UpstreamUnavailable("CELLAR SPARQL endpoint returned an empty response")
@@ -90,9 +91,12 @@ def discover(session):
             continue
         sid = f"gas-eurlex-{celex}"
         found.setdefault(sid, Candidate(sid, title, published, f"{BASE}/legal-content/EN/TXT/?uri=CELEX:{celex}"))
+    if not found and until:
+        return f"{SPARQL} (gas words in the title, {since}..{until})", []
     if not found:
         raise QuietRun(f"no gas acts indexed in CELLAR since {since}", seen=len(rows))
-    return f"{SPARQL} (gas words in the title, since {since})", list(found.values())
+    window = f"{since}..{until}" if until else f"since {since}"
+    return f"{SPARQL} (gas words in the title, {window})", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -122,3 +126,8 @@ def fetch_content(session, candidate: Candidate) -> str:
         last = "too little text"
     raise CollectorError(
         f"The Publications Office returned no text for CELEX {m.group(1)} ({last}): {candidate.url}")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same SPARQL query bounded to the window, without the live cap."""
+    return discover(session, since=start, until=end, limit=2000)
