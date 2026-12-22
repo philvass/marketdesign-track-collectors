@@ -1,0 +1,66 @@
+name: TRACK 2026 backfill
+
+# Archive backfill (backfill.py): one or more sources over a closed date window,
+# oldest first, each document flagged as archive. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: "Space-separated source keys, e.g. 'elexon arera svk'"
+        required: true
+      from:
+        description: "Window start, YYYY-MM-DD"
+        required: true
+      to:
+        description: "Window end, YYYY-MM-DD"
+        required: true
+      mode:
+        description: "dry-run lists what would be sent; submit sends it"
+        type: choice
+        options: [dry-run, submit]
+        default: dry-run
+      limit:
+        description: "Most documents per source"
+        default: "300"
+
+concurrency:
+  group: backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Run
+        env:
+          TRACK_INGEST_TOKEN: ${{ secrets.TRACK_INGEST_TOKEN }}
+        run: |
+          mkdir -p out
+          FLAG=""; [ "${{ inputs.mode }}" = "submit" ] && FLAG="--submit"
+          for s in ${{ inputs.sources }}; do
+            echo "::group::$s"
+            python backfill.py --source "$s" --from "${{ inputs.from }}" --to "${{ inputs.to }}" \
+              --limit "${{ inputs.limit }}" $FLAG --json-out "out/$s.json" || echo "$s failed"
+            echo "::endgroup::"
+          done
+      - name: Summary
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, json
+          print("| source | in window | processed | dispositions |\n|---|---|---|---|")
+          for f in sorted(glob.glob("out/*.json")):
+              d = json.load(open(f))
+              print(f"| {d['source']} | {d.get('in_window')} | {d['processed']} | {json.dumps(d['dispositions'])} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backfill-${{ inputs.from }}-${{ inputs.to }}
+          path: out/

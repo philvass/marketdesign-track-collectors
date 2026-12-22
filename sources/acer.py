@@ -129,3 +129,18 @@ def fetch_content(session: requests.Session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Too little source text extracted from {candidate.url}")
     return text
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the individual-decisions listing pages with ?page=N (nine a page)."""
+    found: dict[str, Candidate] = {}
+    base = ACER_FALLBACK_URL.split("?")[0]
+    for page in range(0, 12):
+        r = get_with_retry(session, f"{base}?page={page}")
+        batch = parse_candidates(r.text, r.url)
+        for c in batch:
+            found.setdefault(c.source_id, c)
+        dates = [c.publication_date for c in batch if c.publication_date]
+        if not batch or (dates and min(dates) < start):
+            break
+    return f"{base}?page=N", list(found.values())

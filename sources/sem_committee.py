@@ -98,3 +98,30 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"SEM Committee page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: walk ?page=N (newest first) until the page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for page in range(40):
+        r = get_with_retry(session, LISTING if page == 0 else f"{LISTING}?page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for row in soup.select("article.search-result"):
+            a = row.select_one("h3 a[href]")
+            m = _ITEM.match(a["href"]) if a else None
+            if not m:
+                continue
+            stamp = row.select_one("time[datetime]")
+            day = stamp["datetime"][:10] if stamp else ""
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            if _ROUTINE.search(title) or not (start <= day <= end):
+                continue
+            sid = f"sem-committee-{slugify(m.group(1))}"
+            found.setdefault(sid, Candidate(sid, title, day, urljoin(BASE, a["href"])))
+        if not days or min(days) < start:
+            break
+    return f"{LISTING}?page=N", list(found.values())

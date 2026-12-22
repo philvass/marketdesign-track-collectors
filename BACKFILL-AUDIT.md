@@ -1,0 +1,74 @@
+# 2026 backfill: archive audit (22 Dec 2026)
+
+Read-only audit of how far back each source's listing reaches. Windows: power and
+carbon Jan–Aug 2026 (monitors live since September), gas Jan–Nov 2026 (live since
+December). `backfill.py` uses `discover_archive(session, start, end)` where a source
+defines it. Effort: S = page param or date window, M = new endpoint/sitemap with a
+fetch per item for the date, L = needs a browser.
+
+## Power (top 20 by published entries)
+
+| Source | Archive to Jan 2026 | Method | Effort | Est. Aug / Jan–Aug |
+|---|---|---|---|---|
+| Elexon | yes | WP API after/before (mods: modified_after/before), per_page=100 | S — done | 17 / 80 |
+| ARERA | yes | `anno=2026&numelements=100&pagina=N` | S — done | 14 / 102 |
+| SEM Committee | yes | `/publications?page=N` (20/page), pages 2–7 | S | 12 / 54 |
+| Svenska kraftnät | yes | RSS GetAllNews is the full archive; drop MAX_ITEMS | S | 12 / 152 |
+| BNetzA | yes | BK6/BK8 one page with history; press `start.html?gtp=859560_list%253DN` pages 1–10 | S | 11 / 58 |
+| ACM | yes | `&page=N` (10/page), pages 6–16 | S | 12 / 105 |
+| RAAEY | yes | WP API after/before, per_page=100 | S | 16 / 239 (filter hard) |
+| Ei | yes | `nyheter?query=*&startAtHit=80..270` | S | 5 / 112 (loose filter) |
+| ACER | yes | `individual-decisions?page=0..1` | S | 0 / 10 |
+| NEMO Committee | yes | listing pages carry full history | S (live listing) | 1 / 45 |
+| PJM IMM | yes | `/filings/2026.shtml`; pin the year after 1 Jan | S (live listing) | 3 / 60 |
+| RTE (news) | yes | services-rte API, drop `[:40]` | S | 2 / 18 |
+| JAO resource centre | yes (current versions only) | live listing + date filter | S | 5 / 21 |
+| Energinet | probably | FacetedEnerListApi POST, `PageNumber` 2..3 (untested) | S/M | 1 / 15 |
+| PSE | yes, unreliable | Liferay `_101_INSTANCE_<id>_cur=N&delta=20`; liferay2 returns empty 200 → retry; Polish dates; slug ids differ from RSS ids | M | ~45 / ~390 (filter hard) |
+| CRE | via sitemap | `/sitemap.xml` 6 pages; keep deliberations/consultations; fetch detail for label + date (listing paging is Cloudflare-blocked) | M | ~5 / ~140 |
+| CREG | partial | date facet `approbation_date` half-month windows (facet+page → 403) | M | 5 / 40–50 |
+| CNMC | via sitemap | robots.txt disallows `/*?`; `sitemap.xml?page=1..20`, consultas-publicas/energia + prensa slugs with dates | M | 5 / 55–65 |
+| NESO | via sitemap | sitemap index (article, press-release, document pages); lastmod is edit date | M | ~35–70 / ~500 |
+| AIB | partial | `/events/newsarchive` single page of dated blurbs | M | 1 / 12 |
+| JAO news | no | RSS holds ~9 days; `/news` client-rendered | L | — |
+| RTE concertation | no | concerte.fr RSS empty, listing 403 | L | — |
+
+Live-monitor problems found: NESO `/rss.xml` now redirects to the homepage (RSS half of
+the collector finds nothing); concerte.fr RSS empty.
+
+## Gas (Jan–Nov)
+
+| Module | Archive | Method | Effort | Est. docs |
+|---|---|---|---|---|
+| gas_unc | yes | `items_per_page=50&sort_by=field_modification_code&sort_order=DESC&page=0..2`; date is "Last updated" | S | 50–70 |
+| gas_arera | yes | as power, `settore=2` | S | ~70 |
+| gas_cre | via sitemap | as power, keep label `Gaz` | M | ~50 |
+| gas_ofgem | yes | JSON API `page=0..4` or 2026 publication-date facet | S | 25–30 |
+| gas_ure | yes | live news stops 30 Jun 2026: `?archiwum=1&page=0..3` for Jan–Jun; decyzje `?page=0..1` | S | 20–30 |
+| gas_cnmc | via sitemap | as power | M | 25–35 |
+| gas_raaey | yes | WP API after/before | S | 74 |
+| gas_bnetza | partial | BK9 page has Jan 2026 on; BK7 only 10 items (Oct 2025 on) | S | ~34 |
+| gas_brugel | yes | `/rechercher/page/N`, `/actualites/page/N` | S | ~7 |
+| gas_vreg | yes | API `page=0..N` (not strictly date-sorted) | S | 35–40 |
+| gas_urso | yes | `/aktuality/?page=1..10` | S | ~15 |
+| gas_entsog | yes | one page, all releases | S | ~5 |
+| gas_the | yes | `/PgrID/2517/PageID/1..12` | S | ~5 |
+| gas_us_doe | orders yes, news via sitemap | orders: yearly table; news: sitemap lastmod + URL match | S / M | 8 + 10–20 |
+| gas_acer | yes | pager is `page=,N` (not `page=N`, which the module assumed) | S | ~14 |
+
+## Carbon (Jan–Aug)
+
+No module sets REGION=CARBON: the worker routes carbon by text (CARBON_HINT →
+commodityGate), so power/metals adapters feed it.
+
+| Module | Archive | Method | Effort | Est. docs |
+|---|---|---|---|---|
+| dgclima (news) | yes | `?page=N` (20/page), pages 2–8 | S | ~20 |
+| dgclima (initiatives) | yes | Better Regulation API size=100; date by stage, not newest stage | S/M | ~13 |
+| eex | yes | GET `tx_news_pi1[search][fromDate/toDate]` + `currentPage`; notices only — never prices, ECarbix corrections or volume reports | S/M | 10–15 |
+| metals_dgtaxud | yes | `?page=N`, pages 3–9 | S | 8 |
+| metals_ukcbam | partial | GOV.UK pages revised in place | S | 2–4 |
+| eur_lex | yes | SPARQL since 2026-01-01 | S | 6 ETS acts |
+| metals_eurlex | yes | widen window; CBAM sits under the environment directory code | S | 0–3 |
+
+Totals: power ~2,100 documents, gas ~450–550, carbon ~60–70.

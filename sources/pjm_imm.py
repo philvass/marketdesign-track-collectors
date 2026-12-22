@@ -97,3 +97,12 @@ def fetch_content(session, candidate: Candidate) -> str:
     if not looks_like_pdf(r):
         raise UpstreamUnavailable(f"expected a PDF at {candidate.url}")
     return extract_pdf_text(r.content)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the yearly filings pages for the window's years (pinned, so a
+    run after 1 January still reads 2026)."""
+    found: dict[str, Candidate] = {}
+    for year in range(int(start[:4]), int(end[:4]) + 1):
+        _harvest(session, f"{BASE}/filings/{year}.shtml", "pjmimm-filing", found)
+    return f"{BASE}/filings/<year>.shtml", list(found.values())

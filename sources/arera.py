@@ -23,40 +23,61 @@ TYPES = ["Delibera", "Consultazione"]
 SIGLA_KEEP = re.compile(r"/R/(eel|com)\b", re.I)
 
 
+def _parse_listing(html, found):
+    soup = BeautifulSoup(html, "html.parser")
+    n = 0
+    for link in soup.select('a[href^="/atti-e-provvedimenti/dettaglio/"]'):
+        sigla_el = link.select_one(".sigla-atto")
+        title_el = link.select_one(".testo-atto p") or link.select_one(".testo-atto")
+        date_el = link.select_one(".data-atto")
+        sigla = " ".join(sigla_el.get_text(" ", strip=True).split()) if sigla_el else ""
+        if not sigla or not SIGLA_KEEP.search(sigla):
+            continue
+        title = " ".join(title_el.get_text(" ", strip=True).split()) if title_el else ""
+        if not title:
+            continue
+        date = None
+        if date_el:
+            m = re.search(r"(\d{2})/(\d{2})/(20\d{2})", date_el.get_text(" ", strip=True))
+            if m:
+                try:
+                    date = datetime.strptime(m.group(0), "%d/%m/%Y").date().isoformat()
+                except ValueError:
+                    pass
+        url = urljoin(BASE, link["href"])
+        sid = f"arera-{slugify(sigla)}"
+        found.setdefault(sid, Candidate(sid, f"{sigla} — {title}", date, url))
+        n += 1
+    return n
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
-
     for tipologia in TYPES:
         try:
             r = get_with_retry(session, LISTING, params={"tipologia": tipologia, "settore": "4"}, timeout=45)
         except CollectorError:
             continue
-        soup = BeautifulSoup(r.text, "html.parser")
-        for link in soup.select('a[href^="/atti-e-provvedimenti/dettaglio/"]'):
-            sigla_el = link.select_one(".sigla-atto")
-            title_el = link.select_one(".testo-atto p") or link.select_one(".testo-atto")
-            date_el = link.select_one(".data-atto")
-            sigla = " ".join(sigla_el.get_text(" ", strip=True).split()) if sigla_el else ""
-            if not sigla or not SIGLA_KEEP.search(sigla):
-                continue
-            title = " ".join(title_el.get_text(" ", strip=True).split()) if title_el else ""
-            if not title:
-                continue
-            date = None
-            if date_el:
-                m = re.search(r"(\d{2})/(\d{2})/(20\d{2})", date_el.get_text(" ", strip=True))
-                if m:
-                    try:
-                        date = datetime.strptime(m.group(0), "%d/%m/%Y").date().isoformat()
-                    except ValueError:
-                        pass
-            url = urljoin(BASE, link["href"])
-            sid = f"arera-{slugify(sigla)}"
-            found.setdefault(sid, Candidate(sid, f"{sigla} — {title}", date, url))
-
+        _parse_listing(r.text, found)
     if not found:
         raise CollectorError("ARERA discovery returned no candidates")
     return f"{LISTING} (Delibera+Consultazione, settore elettricità)", list(found.values())
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the listing takes a year and 100 rows a page (audit, Dec 2026)."""
+    found: dict[str, Candidate] = {}
+    for year in range(int(start[:4]), int(end[:4]) + 1):
+        for tipologia in TYPES:
+            for page in range(1, 11):
+                r = get_with_retry(session, LISTING, params={"tipologia": tipologia, "settore": "4",
+                                   "anno": str(year), "numelements": "100", "pagina": str(page)}, timeout=60)
+                soup = BeautifulSoup(r.text, "html.parser")
+                rows = soup.select('a[href^="/atti-e-provvedimenti/dettaglio/"]')
+                _parse_listing(r.text, found)
+                if len(rows) < 100:
+                    break
+    return f"{LISTING} (anno, numelements=100)", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:

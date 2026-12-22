@@ -29,7 +29,7 @@ def _date(raw: str | None) -> str | None:
         return None
 
 
-def _wp_items(session, url, params, prefix, title_prefix=""):
+def _wp_items(session, url, params, prefix, title_prefix="", published=False):
     out = []
     try:
         r = get_with_retry(session, url, params=params, timeout=45)
@@ -44,7 +44,7 @@ def _wp_items(session, url, params, prefix, title_prefix=""):
         ).get_text(" ", strip=True).split())
         if not slug or not link or not title:
             continue
-        date = _date(post.get("modified_gmt") or post.get("date_gmt"))
+        date = _date(post.get("date_gmt") if published else (post.get("modified_gmt") or post.get("date_gmt")))
         out.append(Candidate(f"{prefix}-{slugify(slug)}", f"{title_prefix}{title}", date, link))
     return out
 
@@ -84,3 +84,35 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("vacanc", "careers", "webinar recording", "annual report and accounts"))
+
+
+def _wp_all(session, url, params, prefix, title_prefix="", published=False):
+    """Every page of a WordPress listing (backfill)."""
+    out, page = [], 1
+    while page <= 20:
+        batch = _wp_items(session, url, {**params, "per_page": 100, "page": page}, prefix, title_prefix, published)
+        out += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    return out
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill window. Modification pages are living pages: one last modified
+    inside the window still shows its state of that time; one modified since is
+    outside the window and belongs to the live monitor."""
+    after, before = f"{start}T00:00:00", f"{end}T23:59:59"
+    found: dict[str, Candidate] = {}
+    for c in _wp_all(session, f"{BSC_API}/mod-proposal",
+                     {"modified_after": after, "modified_before": before, "orderby": "modified", "order": "asc"},
+                     "elexon-mod", "BSC Modification "):
+        found.setdefault(c.source_id, c)
+    for c in _wp_all(session, f"{BSC_API}/consultation",
+                     {"after": after, "before": before, "order": "asc"},
+                     "elexon-consultation", "BSC Consultation: ", published=True):
+        found.setdefault(c.source_id, c)
+    for c in _wp_all(session, f"{MAIN_API}/posts",
+                     {"after": after, "before": before, "order": "asc"}, "elexon-news", published=True):
+        found.setdefault(c.source_id, c)
+    return f"{BSC_API} + news, {start}..{end}", list(found.values())
