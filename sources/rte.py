@@ -118,3 +118,15 @@ def fetch_content(session, candidate: Candidate) -> str:
     # concerte.fr event pages and other layouts.
     main = soup.select_one("#main-content") or soup.select_one("main") or soup
     return html_to_text(main)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news API returns the whole history; keep every item (the
+    runner filters by date). concerte.fr keeps no archive reachable without a
+    browser (audit, Dec 2026)."""
+    global MAX_NEWS
+    keep, MAX_NEWS = MAX_NEWS, 100000
+    try:
+        return discover(session)
+    finally:
+        MAX_NEWS = keep

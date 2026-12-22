@@ -65,8 +65,8 @@ def _wanted(text: str) -> bool:
     return not _OTHER_SECTOR.search(n) or bool(_POWER.search(n))
 
 
-def discover(session):
-    r = get_with_retry(session, API, timeout=60)
+def discover(session, url=None, limit=None):
+    r = get_with_retry(session, url or API, timeout=60)
     if not r.content.strip():
         raise UpstreamUnavailable("RAAEY API returned an empty response")
     try:
@@ -97,9 +97,11 @@ def discover(session):
                 if a["href"].lower().split("?")[0].endswith(".pdf")]
         _POSTS[sid] = {"text": text, "pdfs": pdfs}
         found[sid] = Candidate(sid, title, day if re.match(r"\d{4}-\d{2}-\d{2}$", day) else None, link)
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= (limit or MAX_ITEMS):
             break
     if not found:
+        if url:
+            return LISTING, []
         raise QuietRun("No electricity item among the newest RAAEY posts this run")
     return LISTING, list(found.values())
 
@@ -122,3 +124,21 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"RAAEY post yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same API with after/before and 100 posts a page."""
+    found: dict[str, Candidate] = {}
+    base = API.replace("&per_page=40", "&per_page=100")
+    for page in range(1, 20):
+        url = f"{base}&after={start}T00:00:00&before={end}T23:59:59&page={page}"
+        try:
+            _, batch = discover(session, url=url, limit=100000)
+        except CollectorError:
+            break           # past the last page WordPress answers 400
+        for c in batch:
+            found.setdefault(c.source_id, c)
+        r = get_with_retry(session, url, timeout=60)
+        if len(r.json() or []) < 100:
+            break
+    return f"{base} (after/before, paged)", list(found.values())

@@ -96,3 +96,13 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Svenska kraftnät page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the feed is the whole archive; keep every item, the runner filters by date."""
+    global MAX_ITEMS
+    keep, MAX_ITEMS = MAX_ITEMS, 100000
+    try:
+        return discover(session)
+    finally:
+        MAX_ITEMS = keep

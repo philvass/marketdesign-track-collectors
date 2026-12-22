@@ -106,3 +106,29 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"Ei page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: walk startAtHit in steps of ten (no year filter) until a page
+    ends before the window."""
+    global PAGES, MAX_ITEMS
+    keep = (PAGES, MAX_ITEMS)
+    found: dict[str, Candidate] = {}
+    try:
+        MAX_ITEMS = 100000
+        for hit in range(0, 600, 10):
+            PAGES = (f"{LISTING}?query=*&startAtHit={hit}",)
+            r = get_with_retry(session, PAGES[0], timeout=60)
+            dates = _DATE.findall(" ".join(x.get_text() for x in BeautifulSoup(r.text, "html.parser")
+                                           .select(".ei-search-result-news__date")))
+            try:
+                _, batch = discover(session)
+            except QuietRun:
+                batch = []
+            for c in batch:
+                found.setdefault(c.source_id, c)
+            if not dates or min("-".join(d) for d in dates) < start:
+                break
+    finally:
+        PAGES, MAX_ITEMS = keep
+    return f"{LISTING}?query=*&startAtHit=N", list(found.values())

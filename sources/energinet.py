@@ -116,3 +116,32 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("hydrogen", "brint", "gas storage", "ceo", "vacanc"))
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same search, PageNumber 1..N (newest first), until a page
+    ends before the window."""
+    found: dict[str, Candidate] = {}
+    for node in NODES:
+        for page in range(1, 15):
+            r = _post_with_retry(session, API, {
+                "RootNodeId": node, "FacetFilters": [], "SortOrder": 3,
+                "PageSize": 20, "PageNumber": page,
+            })
+            results = (r.json() or {}).get("searchResults") or []
+            dates = []
+            for item in results:
+                link = (item.get("link") or {}).get("url") or ""
+                title = " ".join(str(item.get("headline") or (item.get("link") or {}).get("name") or "").split())
+                day = _parse_list_date(str(item.get("date") or ""))
+                if day:
+                    dates.append(day)
+                if not link or not title:
+                    continue
+                url = urljoin(BASE, link)
+                slug = urlparse(url).path.strip("/").split("/")[-1]
+                c = Candidate(f"energinet-{slugify(slug)}", title, day, url)
+                found.setdefault(c.source_id, c)
+            if not results or (dates and min(dates) < start):
+                break
+    return API + " (PageNumber 1..N)", list(found.values())

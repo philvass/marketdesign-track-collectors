@@ -81,6 +81,38 @@ def _rows_from_listing(html: str, page_url: str) -> list[Candidate]:
     return out
 
 
+def _press_rows(html: str) -> list[Candidate]:
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[Candidate] = []
+    for row in soup.select("#content table tr"):
+        cells = row.find_all("td")
+        if len(cells) < 2:
+            continue
+        sector = cells[1].get_text(" ", strip=True)
+        if not sector.lower().startswith("elektrizität"):
+            continue
+        link = cells[1].select_one("a[href]")
+        if not link:
+            continue
+        title = " ".join(link.get_text(" ", strip=True).replace("\xad", "").split())
+        url = _abs_url(link["href"])
+        date = _parse_date(cells[0].get_text(" ", strip=True))
+        out.append(Candidate(_source_id(url, title), title, date, url))
+    return out
+
+
+def _all_press_dates(html: str) -> list[str]:
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for row in soup.select("#content table tr"):
+        cells = row.find_all("td")
+        if cells:
+            d = _parse_date(cells[0].get_text(" ", strip=True))
+            if d:
+                out.append(d)
+    return out
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
 
@@ -95,21 +127,7 @@ def discover(session):
     # Electricity press releases (sector label in second cell).
     try:
         r = get_with_retry(session, urljoin(BASE, PRESS))
-        soup = BeautifulSoup(r.text, "html.parser")
-        for row in soup.select("#content table tr"):
-            cells = row.find_all("td")
-            if len(cells) < 2:
-                continue
-            sector = cells[1].get_text(" ", strip=True)
-            if not sector.lower().startswith("elektrizität"):
-                continue
-            link = cells[1].select_one("a[href]")
-            if not link:
-                continue
-            title = " ".join(link.get_text(" ", strip=True).replace("\xad", "").split())
-            url = _abs_url(link["href"])
-            date = _parse_date(cells[0].get_text(" ", strip=True))
-            c = Candidate(_source_id(url, title), title, date, url)
+        for c in _press_rows(r.text):
             found.setdefault(c.source_id, c)
     except CollectorError:
         pass
@@ -155,3 +173,23 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("wasserstoff", "gasnetz", "gasmarkt", "telekommunikation", "post", "eisenbahn"))
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: BK6/BK8 listings already reach back past January 2026; press
+    releases page with ?gtp=859560_list%253DN (10 a page, newest first).
+    Survey forms (Erhebungsbögen) on BK8 are not market-design documents."""
+    found: dict[str, Candidate] = {}
+    for rel in LISTINGS:
+        r = get_with_retry(session, urljoin(BASE, rel))
+        for c in _rows_from_listing(r.text, r.url):
+            if "erhebungsb" not in c.title.lower():
+                found.setdefault(c.source_id, c)
+    for page in range(1, 30):
+        r = get_with_retry(session, urljoin(BASE, PRESS) + f"?gtp=859560_list%253D{page}")
+        dates = _all_press_dates(r.text)
+        for c in _press_rows(r.text):
+            found.setdefault(c.source_id, c)
+        if not dates or min(dates) < start:
+            break
+    return urljoin(BASE, PRESS) + " + BK6/BK8", list(found.values())

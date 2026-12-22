@@ -35,10 +35,10 @@ def _get(session, url, **kwargs):
     return r
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
 
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         params = {
             "search": "",
             "mixed_content_type[publication]": "publication",
@@ -53,6 +53,7 @@ def discover(session):
         except CollectorError:
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_dates: list[str] = []
         for card in soup.select(".m-card"):
             link = card.select_one("h2.m-card__title a[href]")
             if not link:
@@ -71,6 +72,10 @@ def discover(session):
             slug = urlparse(url).path.strip("/").split("/")[-1]
             c = Candidate(f"acm-{slugify(slug)}", title, date, url)
             found.setdefault(c.source_id, c)
+            page_dates.append(date or "")
+        # Backfill: newest first, so stop after the first page wholly before the window.
+        if stop_before and (not page_dates or max(page_dates) < stop_before):
+            break
 
     if not found:
         raise CollectorError("ACM discovery returned no candidates")
@@ -113,3 +118,8 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("gasnet", "waterstof", "warmte", "drinkwater", "telecom", "post"))
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the search pages with &page=N, ten a page, newest first."""
+    return discover(session, pages=range(0, 60), stop_before=start)

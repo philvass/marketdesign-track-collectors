@@ -108,3 +108,9 @@ def fetch_content(session, candidate: Candidate) -> str:
         except CollectorError:
             pass
     return text
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the live listings already carry the full history (audit, Dec
+    2026); the runner keeps the window."""
+    return discover(session)
