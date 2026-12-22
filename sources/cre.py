@@ -98,3 +98,61 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("gaz naturel", "hydrogène", "biométhane", "gnl"))
+
+
+# ── Backfill ──────────────────────────────────────────────────────────────
+# Paging the Solr listing is Cloudflare-blocked, but the TYPO3 sitemap is not
+# (audit, Dec 2026). Its index lists six signed page URLs (cHash). A sitemap
+# entry has no publication date or sector, so each candidate's page is read
+# here for its first <time> (publication) and its sector.
+import xml.etree.ElementTree as _ET
+
+_SM = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+_KEEP_PATHS = ("/documents/deliberations/", "/documents/consultations-publiques/")
+
+
+def discover_archive(session, start: str, end: str):
+    idx = _ET.fromstring(get_with_retry(session, urljoin(BASE, "sitemap.xml"), timeout=60).content)
+    pages = [(x.findtext("sm:loc", default="", namespaces=_SM) or "").strip()
+             for x in idx.findall(".//sm:sitemap", _SM)]
+    urls = []
+    for page in pages:
+        try:
+            root = _ET.fromstring(get_with_retry(session, page, timeout=60).content)
+        except (CollectorError, _ET.ParseError):
+            continue
+        for u in root.findall(".//sm:url", _SM):
+            loc = (u.findtext("sm:loc", default="", namespaces=_SM) or "").strip()
+            lastmod = (u.findtext("sm:lastmod", default="", namespaces=_SM) or "")[:10]
+            # A page last edited before the window cannot have been published in it.
+            if any(p in loc for p in _KEEP_PATHS) and lastmod >= start:
+                urls.append(loc)
+    found: dict[str, Candidate] = {}
+    for url in urls:
+        try:
+            r = get_with_retry(session, url, timeout=45)
+        except CollectorError:
+            continue
+        soup = BeautifulSoup(r.text, "html.parser")
+        times = [t.get("datetime") for t in soup.select("time[datetime]")]
+        day = None
+        for t in times:
+            try:
+                day = datetime.fromisoformat(t).date().isoformat()
+                break
+            except ValueError:
+                continue
+        if not day or not (start <= day <= end):
+            continue
+        text = soup.get_text(" ", strip=True)
+        if "Électricité" not in text and "lectricit" not in text:
+            continue
+        # The page's first <h1> is the logo; the document title is in og:title / <title>.
+        og = soup.find("meta", attrs={"property": "og:title"})
+        raw = (og.get("content") if og else "") or (soup.title.get_text() if soup.title else "")
+        title = " ".join(raw.split(" | ")[0].split())
+        if not title:
+            continue
+        c = Candidate(_source_id(url, None), title, day, url)
+        found.setdefault(c.source_id, c)
+    return f"{BASE}sitemap.xml (deliberations, consultations)", list(found.values())
