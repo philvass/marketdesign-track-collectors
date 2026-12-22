@@ -24,10 +24,10 @@ fetch per item for the date, L = needs a browser.
 | RTE (news) | yes | services-rte API, drop `[:40]` | S | 2 / 18 |
 | JAO resource centre | yes (current versions only) | live listing + date filter | S | 5 / 21 |
 | Energinet | probably | FacetedEnerListApi POST, `PageNumber` 2..3 (untested) | S/M | 1 / 15 |
-| PSE | yes, unreliable | Liferay `_101_INSTANCE_<id>_cur=N&delta=20`; liferay2 returns empty 200 → retry; Polish dates; slug ids differ from RSS ids | M | ~45 / ~390 (filter hard) |
+| PSE | yes — done | Liferay `_101_INSTANCE_<id>_cur=N&delta=20`; liferay2 returns empty 200 → retry; Polish dates; slug ids differ from RSS ids | M | ~45 / ~390 (filter hard) |
 | CRE | via sitemap | `/sitemap.xml` 6 pages; keep deliberations/consultations; fetch detail for label + date (listing paging is Cloudflare-blocked) | M | ~5 / ~140 |
 | CREG | partial | date facet `approbation_date` half-month windows (facet+page → 403) | M | 5 / 40–50 |
-| CNMC | via sitemap | robots.txt disallows `/*?`; `sitemap.xml?page=1..20`, consultas-publicas/energia + prensa slugs with dates | M | 5 / 55–65 |
+| CNMC | **no, by robots.txt** | robots.txt disallows `/*?`, which also covers the sitemap pages (`sitemap.xml?page=N`); no Sitemap directive allows them. Not backfilled (decided 22 Dec 2026) | — | 5 / 55–65 |
 | NESO | via sitemap | sitemap index (article, press-release, document pages); lastmod is edit date | M | ~35–70 / ~500 |
 | AIB | partial | `/events/newsarchive` single page of dated blurbs | M | 1 / 12 |
 | JAO news | no | RSS holds ~9 days; `/news` client-rendered | L | — |
@@ -45,7 +45,7 @@ the collector finds nothing); concerte.fr RSS empty.
 | gas_cre | via sitemap | as power, keep label `Gaz` | M | ~50 |
 | gas_ofgem | yes | JSON API `page=0..4` or 2026 publication-date facet | S | 25–30 |
 | gas_ure | yes | live news stops 30 Jun 2026: `?archiwum=1&page=0..3` for Jan–Jun; decyzje `?page=0..1` | S | 20–30 |
-| gas_cnmc | via sitemap | as power | M | 25–35 |
+| gas_cnmc | **no, by robots.txt** | as power: not backfilled | — | 25–35 |
 | gas_raaey | yes | WP API after/before | S | 74 |
 | gas_bnetza | partial | BK9 page has Jan 2026 on; BK7 only 10 items (Oct 2025 on) | S | ~34 |
 | gas_brugel | yes | `/rechercher/page/N`, `/actualites/page/N` | S | ~7 |
