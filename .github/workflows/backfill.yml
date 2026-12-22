@@ -1,7 +1,9 @@
 name: TRACK 2026 backfill
 
-# Archive backfill (backfill.py): one or more sources over a closed date window,
-# oldest first, each document flagged as archive. Started by hand only.
+# Archive backfill (backfill.py): sources over a closed date window, oldest
+# first, each document flagged as archive. Started by hand only. Each source
+# runs in its own job, four at a time, so a long list neither hits the 5-hour
+# job limit nor waits on the slowest source.
 on:
   workflow_dispatch:
     inputs:
@@ -24,13 +26,28 @@ on:
         default: "300"
 
 concurrency:
-  group: backfill
+  group: backfill-${{ inputs.from }}-${{ inputs.mode }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sources: ${{ steps.list.outputs.sources }}
+    steps:
+      - id: list
+        run: |
+          python3 -c "import json,sys; print('sources=' + json.dumps(sys.argv[1].split()))" "${{ inputs.sources }}" >> "$GITHUB_OUTPUT"
+
   backfill:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        source: ${{ fromJSON(needs.plan.outputs.sources) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,16 +60,27 @@ jobs:
         run: |
           mkdir -p out
           FLAG=""; [ "${{ inputs.mode }}" = "submit" ] && FLAG="--submit"
-          for s in ${{ inputs.sources }}; do
-            echo "::group::$s"
-            python backfill.py --source "$s" --from "${{ inputs.from }}" --to "${{ inputs.to }}" \
-              --limit "${{ inputs.limit }}" $FLAG --json-out "out/$s.json" || echo "$s failed"
-            echo "::endgroup::"
-          done
-      - name: Summary
+          python backfill.py --source "${{ matrix.source }}" --from "${{ inputs.from }}" --to "${{ inputs.to }}" \
+            --limit "${{ inputs.limit }}" $FLAG --json-out "out/${{ matrix.source }}.json"
+      - uses: actions/upload-artifact@v4
         if: always()
+        with:
+          name: backfill-${{ inputs.from }}-${{ matrix.source }}
+          path: out/
+
+  summary:
+    needs: backfill
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: backfill-${{ inputs.from }}-*
+          merge-multiple: true
+      - name: Summary
         run: |
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import glob, json
           print("| source | in window | processed | dispositions |\n|---|---|---|---|")
           for f in sorted(glob.glob("out/*.json")):
@@ -60,7 +88,6 @@ jobs:
               print(f"| {d['source']} | {d.get('in_window')} | {d['processed']} | {json.dumps(d['dispositions'])} |")
           PY
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: backfill-${{ inputs.from }}-${{ inputs.to }}
+          name: backfill-${{ inputs.from }}-${{ inputs.to }}-all
           path: out/
