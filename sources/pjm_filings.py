@@ -79,7 +79,7 @@ ROUTINE = re.compile(
     r"mutual agreement to terminate", re.I)
 
 _LEAD = re.compile(r"^On [A-Z][a-z]+ \d{1,2},? \d{4},?\s*", re.I)
-_DOCKET_NO = r"[A-Z]{1,4}-?[A-Z]{0,4}\d[\w\-]*"
+_DOCKET_NO = r"(?:[A-Z]{1,4}-?[A-Z]{0,4}\d[\w\-]*|-\d{3})"
 _DOCKET_LEAD = re.compile(rf"^in (?:[A-Z][\w.&’' ()]+ )?(?:Docket|Case) Nos?\.\s*{_DOCKET_NO}"
                           rf"(?:(?:,|,? and|,? &)\s*{_DOCKET_NO})*(?:,?\s*et al\.)?,?\s*")
 
