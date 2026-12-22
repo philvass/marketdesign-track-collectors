@@ -20,14 +20,17 @@ INSTITUTION = "NESO"
 DOCUMENT_TYPE = "TSO"
 
 BASE = "https://www.neso.energy"
-RSS_PAGES = 2
 CODEMOD_SITEMAP = f"{BASE}/code-modification/sitemap.xml"
 MAX_CODEMODS = 25
 SM_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 
 NOISE = re.compile(
     r"\b(foi|freedom of information|daily|weekly|carbon intensity|outturn|"
-    r"demand forecast|wind forecast|transparency data|gas quality)\b", re.I)
+    r"demand forecast|wind forecast|transparency data|gas quality)\b|"
+    # Sitemap documents carry their file names: daily operations reports,
+    # agendas and monthly statistics are routine.
+    r"gbesodailyreport|\bagenda\b|monthly electricity report|monthly balancing costs|"
+    r"\bmbss\b|\bpa report\b", re.I)
 
 
 def _source_id(url: str) -> str:
@@ -45,48 +48,120 @@ def _iso(raw: str) -> str | None:
         return None
 
 
+# /rss.xml has redirected to the home page since December 2026 (found in the
+# backfill audit), so the firehose it carried is read from the site's
+# sitemaps instead: news articles, press releases and documents. A sitemap
+# entry carries only an address and a last-modified date; a document's title
+# is its file name, read from a HEAD request.
+SITEMAPS = {"article": f"{BASE}/article/sitemap.xml", "press": f"{BASE}/press-release/sitemap.xml"}
+DOC_SITEMAP = f"{BASE}/document/sitemap.xml"
+LIVE_PAGES, LIVE_DOCS = 10, 30
+_DOC_SKIP_EXT = (".xlsx", ".xls", ".csv", ".zip", ".json", ".xml")
+
+
+def _sitemap_entries(session, url):
+    r = get_with_retry(session, url, timeout=60)
+    root = ET.fromstring(r.content)
+    out = []
+    for url_el in root.findall(".//sm:url", SM_NS):
+        loc = (url_el.findtext("sm:loc", default="", namespaces=SM_NS) or "").strip()
+        lastmod = _iso(url_el.findtext("sm:lastmod", default="", namespaces=SM_NS) or "")
+        if loc:
+            out.append((lastmod or "0000-00-00", loc))
+    subs = [(x.findtext("sm:loc", default="", namespaces=SM_NS) or "").strip()
+            for x in root.findall(".//sm:sitemap", SM_NS)]
+    return out, [u for u in subs if u]
+
+
+def _doc_title(session, url) -> str | None:
+    """File name of a /document/{id}/download, or None for data files."""
+    try:
+        r = session.head(url, allow_redirects=True, timeout=30)
+    except Exception:
+        return None
+    m = re.search(r'filename="?([^";]+)"?', r.headers.get("content-disposition") or "")
+    if not m or m.group(1).lower().endswith(_DOC_SKIP_EXT):
+        return None
+    return " ".join(m.group(1).rsplit(".", 1)[0].replace("_", " ").replace("-", " ").split())
+
+
+def _pages(session, start=None, end=None, newest=None):
+    """Articles and press releases, in a date window or the newest few."""
+    found = []
+    for kind, url in SITEMAPS.items():
+        try:
+            entries, _ = _sitemap_entries(session, url)
+        except (CollectorError, ET.ParseError):
+            continue
+        entries.sort(reverse=True)
+        if newest:
+            entries = entries[:newest]
+        for lastmod, loc in entries:
+            if start and not (start <= lastmod <= end):
+                continue
+            found.append(Candidate(_source_id(loc), "", None if lastmod == "0000-00-00" else lastmod, loc))
+    return found
+
+
+def _documents(session, start=None, end=None, newest=None):
+    """Documents from the paged document sitemap, titled by file name."""
+    try:
+        _, pages = _sitemap_entries(session, DOC_SITEMAP)
+    except (CollectorError, ET.ParseError):
+        return []
+    entries = []
+    # Pages run oldest to newest; the live run needs only the last two.
+    for page in (pages[-2:] if newest else pages):
+        try:
+            got, _ = _sitemap_entries(session, page)
+        except (CollectorError, ET.ParseError):
+            continue
+        entries += got
+    entries.sort(reverse=True)
+    if start:
+        entries = [e for e in entries if start <= e[0] <= end]
+    if newest:
+        entries = entries[:newest]
+    found = []
+    for lastmod, loc in entries:
+        title = _doc_title(session, loc)
+        if not title or NOISE.search(title):
+            continue
+        found.append(Candidate(_source_id(loc), title, lastmod, loc))
+    return found
+
+
+def _codemods(session, start=None, end=None, newest=None):
+    try:
+        entries, _ = _sitemap_entries(session, CODEMOD_SITEMAP)
+    except (CollectorError, ET.ParseError):
+        return []
+    entries.sort(reverse=True)
+    if start:
+        entries = [e for e in entries if start <= e[0] <= end]
+    if newest:
+        entries = entries[:newest]
+    return [Candidate(_source_id(loc), "", None if lastmod == "0000-00-00" else lastmod, loc)
+            for lastmod, loc in entries]
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
-
-    # RSS firehose (10 items/page).
-    for page in range(RSS_PAGES):
-        try:
-            r = get_with_retry(session, f"{BASE}/rss.xml", params={"page": page})
-            root = ET.fromstring(r.content)
-        except (CollectorError, ET.ParseError):
-            break
-        for item in root.findall(".//item"):
-            link = (item.findtext("link") or "").strip()
-            title = " ".join((item.findtext("title") or "").split())
-            if not link or not title or NOISE.search(title):
-                continue
-            desc = item.findtext("description") or ""
-            m = re.search(r'datetime="([^"]+)"', desc)
-            date = _iso(m.group(1)) if m else None
-            c = Candidate(_source_id(link), title, date, link)
-            found.setdefault(c.source_id, c)
-
-    # Code-modification sitemap — take the newest entries by lastmod.
-    try:
-        r = get_with_retry(session, CODEMOD_SITEMAP)
-        root = ET.fromstring(r.content)
-        entries = []
-        for url_el in root.findall(".//sm:url", SM_NS):
-            loc = (url_el.findtext("sm:loc", default="", namespaces=SM_NS) or "").strip()
-            lastmod = _iso(url_el.findtext("sm:lastmod", default="", namespaces=SM_NS) or "")
-            if loc:
-                entries.append((lastmod or "0000-00-00", loc))
-        entries.sort(reverse=True)
-        for lastmod, loc in entries[:MAX_CODEMODS]:
-            date = None if lastmod == "0000-00-00" else lastmod
-            c = Candidate(_source_id(loc), "", date, loc)
-            found.setdefault(c.source_id, c)
-    except (CollectorError, ET.ParseError):
-        pass
-
+    for c in (_pages(session, newest=LIVE_PAGES) + _documents(session, newest=LIVE_DOCS)
+              + _codemods(session, newest=MAX_CODEMODS)):
+        found.setdefault(c.source_id, c)
     if not found:
         raise CollectorError("NESO discovery returned no candidates")
-    return f"{BASE}/rss.xml + code-modification sitemap", list(found.values())
+    return f"{BASE} sitemaps (articles, press releases, documents, code modifications)", list(found.values())
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same sitemaps filtered by last-modified date. A page or
+    document edited after the window falls outside it."""
+    found: dict[str, Candidate] = {}
+    for c in (_pages(session, start, end) + _documents(session, start, end) + _codemods(session, start, end)):
+        found.setdefault(c.source_id, c)
+    return f"{BASE} sitemaps, {start}..{end}", list(found.values())
 
 
 MIN_PDF_TEXT = 200
