@@ -46,6 +46,9 @@ FULL_LISTING = {
     "econtrol", "elcom", "elering", "eso", "eu_dso", "ferc", "german_tsos", "gme", "hera",
     "ilr", "konkurentsiamet", "lccc", "miso", "nbm", "nordpool", "ofgem", "omie", "opcom",
     "potomac", "recs", "semo", "seps", "spp_mmu", "statnett", "swissgrid", "tennet", "vreg",
+    # Gas (same check, 22 Dec 2026)
+    "gas_agen_rs", "gas_bfe", "gas_creg", "gas_cru", "gas_energinet", "gas_fedreg", "gas_gud",
+    "gas_hera", "gas_ilr", "gas_konkurentsiamet", "gas_us_cer", "gas_us_cpuc", "gas_us_naesb",
 }
 
 
@@ -94,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
         if c.source_id in seen:
             continue
         seen.add(c.source_id)
+        # Scope before date: a source dated on fetch must not skip its filter.
+        if out_of_scope(c):
+            scoped += 1
+            continue
         if not c.publication_date:
             if refined:
                 chosen.append(c)       # dated on fetch, checked below
@@ -102,9 +109,6 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if not in_window(c.publication_date, args.start, args.end):
             outside += 1
-            continue
-        if out_of_scope(c):
-            scoped += 1
             continue
         chosen.append(c)
     chosen.sort(key=lambda c: (c.publication_date or "9999", c.source_id))  # oldest first

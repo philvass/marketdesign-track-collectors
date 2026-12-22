@@ -39,10 +39,21 @@ def _date(text: str) -> str | None:
         return None
 
 
-def discover(session):
-    r = get_with_retry(session, LISTING, timeout=45)
-    soup = BeautifulSoup(r.text, "html.parser")
+def discover(session, pages=(LISTING,), stop_before=None):
     found: dict[str, Candidate] = {}
+    for url in pages:
+        r = get_with_retry(session, url, timeout=45)
+        days = _parse(BeautifulSoup(r.text, "html.parser"), found)
+        # Backfill: newest first, so stop once a page reaches back before the window.
+        if stop_before and (not days or min(days) < stop_before):
+            break
+    if not found:
+        raise UpstreamUnavailable("SPP press-release listing carried no items")
+    return LISTING, list(found.values())
+
+
+def _parse(soup, found: dict) -> list[str]:
+    days = []
     for item in soup.select("div.news-item"):
         a = item.select_one("h2.title-news a[href], a[href*='/news-list/']")
         if not a:
@@ -52,10 +63,11 @@ def discover(session):
             continue
         url = urljoin(BASE, a["href"])
         sid = f"spp-{slugify(url.rstrip('/').split('/')[-1])}"
-        found.setdefault(sid, Candidate(sid, title, _date(item.get_text(" ", strip=True)[:120]), url))
-    if not found:
-        raise UpstreamUnavailable("SPP press-release listing carried no items")
-    return LISTING, list(found.values())
+        day = _date(item.get_text(" ", strip=True)[:120])
+        if day:
+            days.append(day)
+        found.setdefault(sid, Candidate(sid, title, day, url))
+    return days
 
 
 def is_out_of_scope(candidate: Candidate) -> bool:
@@ -72,3 +84,10 @@ def fetch_content(session, candidate: Candidate) -> str:
     if not candidate.publication_date:
         candidate.publication_date = _date(text[:600])
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the listing's ?p=N pager (ten a page, newest first). No robots.txt (404)."""
+    pages = [LISTING] + [f"{LISTING}?p={n}" for n in range(2, 30)]
+    _, found = discover(session, pages=pages, stop_before=start)
+    return f"{LISTING}?p=N", found

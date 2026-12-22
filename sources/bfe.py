@@ -109,3 +109,13 @@ def fetch_content(session, candidate: Candidate) -> str:
                  "(Note: admin.ch article pages are served only to browsers; this record carries the "
                  "official lead of the release. Full text at the source URL.)")
     return "\n\n".join(parts)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the feed carries ~500 items (back to 2020); lift the cap, the runner filters by date."""
+    global MAX_ITEMS
+    keep, MAX_ITEMS = MAX_ITEMS, 100000
+    try:
+        return discover(session)
+    finally:
+        MAX_ITEMS = keep

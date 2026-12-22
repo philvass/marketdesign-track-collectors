@@ -72,3 +72,21 @@ commodityGate), so power/metals adapters feed it.
 | metals_eurlex | yes | widen window; CBAM sits under the environment directory code | S | 0–3 |
 
 Totals: power ~2,100 documents, gas ~450–550, carbon ~60–70.
+
+## Second round (22 Dec 2026): paging sources, gas and carbon readers
+
+Added `discover_archive()` to the sources whose listings stop short of January,
+the 14 audited gas sources and the carbon feeders. Live discovery was compared
+old vs new for every refactored module: identical (one site was down for both).
+
+Not backfilled, by robots.txt: CNMC, gas_cnmc, MITECO, EirGrid, Terna, SONI,
+the US DOE newsroom. Not reachable: CERA announcements and past consultations,
+Litgrid past consultations, Fingrid before 5 Feb 2026, BNetzA BK7 before Oct 2025.
+Do not run: metals_eurlex (no CBAM act in Jan–Aug; metals monitor is hidden),
+entsoe_consultations (same hub as entsoe). Untested: SPRK (site down), EPEX
+archive route (firewall; stops on the first challenge page).
+Live bugs found, not yet fixed: gas_ure dates a headline by its first date;
+gas_acer live reads one page (pager is `page=,N`). Fixed: CERA decision dates
+split over lines; OTE volume/record notices now dropped.
+Exploration incidents: gov.ie bot check tripped for ~15 min (ie_gov now ~6
+requests, 3 s apart); EPEX firewall blocked this machine for some hours.

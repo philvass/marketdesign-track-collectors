@@ -38,3 +38,17 @@ def is_out_of_scope(candidate: Candidate) -> bool:
 
 def fetch_content(session, candidate: Candidate) -> str:
     return europa_text(session, candidate)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news listing with ?page=N (newest first) until a page
+    reaches before the window. Filtered by is_out_of_scope in the runner."""
+    found: dict[str, Candidate] = {}
+    for page in range(0, 30):
+        items = europa_news(session, NEWS if page == 0 else f"{NEWS}?page={page}", "metals-dgtaxud", pages=1)
+        for c in items:
+            found.setdefault(c.source_id, c)
+        dates = [c.publication_date for c in items if c.publication_date]
+        if not dates or min(dates) < start:
+            break
+    return f"{NEWS}?page=N", list(found.values())

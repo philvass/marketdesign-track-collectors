@@ -59,9 +59,9 @@ def _sid(href: str) -> str:
     return f"gas-urso-{slugify(href.strip('/').split('/')[-1], 140)}"
 
 
-def _news(session) -> tuple[list[Candidate], int]:
+def _news(session, urls=NEWS_PAGES, stop_before=None) -> tuple[list[Candidate], int]:
     out, cards = [], 0
-    for url in NEWS_PAGES:
+    for url in urls:
         try:
             r = get_with_retry(session, url, timeout=45)
         except CollectorError:
@@ -69,6 +69,7 @@ def _news(session) -> tuple[list[Candidate], int]:
                 raise
             break                                   # the later pages are a bonus
         soup = BeautifulSoup(r.text, "html.parser")
+        page_dates = []
         for card in soup.select("article.card"):
             a = card.select_one(".card__title a[href]")
             when = card.find("time")
@@ -78,12 +79,16 @@ def _news(session) -> tuple[list[Candidate], int]:
             title = " ".join(a.get_text(" ", strip=True).split())
             lead_el = card.select_one(".card__text")
             lead = " ".join(lead_el.get_text(" ", strip=True).split()) if lead_el else ""
+            day = (when.get("datetime") or "")[:10] if when else ""
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                page_dates.append(day)
             if not _wanted(title, lead):
                 continue
-            day = (when.get("datetime") or "")[:10] if when else ""
             out.append(Candidate(_sid(a["href"]), title,
                                  day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                                  urljoin(BASE, a["href"])))
+        if stop_before and (not page_dates or min(page_dates) < stop_before):
+            break
     if not cards:
         raise CollectorError("ÚRSO Aktuality showed no cards: markup changed")
     return out, cards
@@ -136,3 +141,12 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ÚRSO page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: Aktuality ?page=N (ten a page, newest first) until a page
+    reaches before the window. The consultations page holds open notices
+    only, so it has no archive."""
+    urls = (NEWS,) + tuple(f"{NEWS}?page={n}" for n in range(2, 21))
+    items, _ = _news(session, urls, stop_before=start)
+    return f"{NEWS}?page=N", items

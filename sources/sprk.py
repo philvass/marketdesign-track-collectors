@@ -38,10 +38,10 @@ MAX_ITEMS = 20
 _ITEM = re.compile(r"/lv/jaunums/([^/?#]+)")
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None, limit=MAX_ITEMS):
     found: dict[str, Candidate] = {}
     rows_seen = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         url = LISTING if page == 0 else f"{LISTING}&page={page}"
         try:
             r = get_with_retry(session, url, timeout=45)
@@ -50,6 +50,7 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        days = []
         for row in soup.select(".views-row"):
             a = row.select_one("h2 a[href]")
             m = _ITEM.search(a["href"]) if a else None
@@ -59,15 +60,20 @@ def discover(session):
             title = " ".join(a.get_text(" ", strip=True).split())
             stamp = row.select_one("time[datetime]")
             day = (stamp["datetime"][:10] if stamp else "")
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                days.append(day)
             sid = f"sprk-{slugify(m.group(1))}"
             found.setdefault(sid, Candidate(
                 sid, title, day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else None,
                 urljoin(BASE, a["href"])))
-        if len(found) >= MAX_ITEMS:
+        if len(found) >= limit:
+            break
+        # Backfill: newest first, so stop once a page reaches back before the window.
+        if stop_before and (not days or min(days) < stop_before):
             break
     if not rows_seen:
         raise CollectorError("SPRK news listing showed no article cards: markup or filter changed")
-    return LISTING, list(found.values())[:MAX_ITEMS]
+    return LISTING, list(found.values())[:limit]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -80,3 +86,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"SPRK page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the filtered listing's &page=N pager (the same one discover reads), newest first."""
+    _, found = discover(session, pages=range(0, 40), stop_before=start, limit=100000)
+    return f"{LISTING}&page=N", found

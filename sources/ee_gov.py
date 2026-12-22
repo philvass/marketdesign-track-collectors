@@ -107,3 +107,56 @@ def fetch_content(session, candidate: Candidate) -> str:
 from sources.gov_common import market_design_only  # noqa: E402
 
 discover = market_design_only(discover, INSTITUTION)
+
+
+# Backfill. The feed holds the last hundred items and the news list is the
+# site search (client-rendered, the /search path robots.txt closes), so the
+# Simple XML Sitemap (sitemap.xml?page=N, allowed) gives the news addresses.
+# Its lastmod is the last edit, never earlier than publication: news edited
+# on or after the window start are kept, pre-filtered by electricity words in
+# the address, and each page is read for its title and date (p.vp-date).
+from sources.gov_common import is_market_design  # noqa: E402
+
+SITEMAP = f"{BASE}/sitemap.xml"
+_SLUG = re.compile(
+    r"elektri|vorgutasu|pohivor|jaotusvor|elering|elektrilevi|energiatur|energiamajandus|"
+    r"energiahin|energiavarustus|energiajulge|varustuskind|taastuv|vahempakkum|tuule|meretuul|"
+    r"paikeseenerg|paritolutunnistus|salvest|voimsus|tuuma|sunkroni|estlink|energeetika")
+_VP_DATE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(20\d{2})")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: sitemap news addresses, then the page for title and date."""
+    urls: list[str] = []
+    for page in range(1, 10):
+        r = get_with_retry(session, f"{SITEMAP}?page={page}", timeout=90)
+        try:
+            root = ET.fromstring(r.content)
+        except ET.ParseError:
+            break
+        ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+        rows = root.findall("s:url", ns)
+        if not rows:
+            break
+        for row in rows:
+            loc = (row.findtext("s:loc", "", ns) or "").strip()
+            mod = (row.findtext("s:lastmod", "", ns) or "")[:10]
+            if "/uudised/" in loc and mod >= start and _SLUG.search(loc.rsplit("/", 1)[-1]):
+                urls.append(loc)
+    found: dict[str, Candidate] = {}
+    for url in dict.fromkeys(urls):
+        try:
+            soup = BeautifulSoup(get_with_retry(session, url, timeout=45).text, "html.parser")
+        except CollectorError:
+            continue
+        head, stamp = soup.select_one("h1.card-title"), soup.select_one(".vp-date")
+        m = _VP_DATE.search(stamp.get_text(" ", strip=True)) if stamp else None
+        if head is None or m is None:
+            continue
+        day = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+        title = " ".join(head.get_text(" ", strip=True).split())
+        if not (start <= day <= end) or not _ELECTRICITY.search(title) or not is_market_design(title):
+            continue
+        sid = f"ee-gov-{slugify(url.rstrip('/').split('/')[-1])}"
+        found.setdefault(sid, Candidate(sid, title, day, url))
+    return f"{SITEMAP}?page=N (news, lastmod >= {start})", list(found.values())

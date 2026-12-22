@@ -121,3 +121,46 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"DCEE page yielded too little text: {candidate.url}")
     return f"{candidate.title}\n\n{text}"[:MAX_CONTENT_CHARS]
+
+
+SITEMAP_INDEX = f"{BASE}/sitemap.xml"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill. The "View all" lists are search pages closed by robots.txt,
+    but gov.ie's sitemap (advertised in robots.txt) lists every department
+    item, grouped by department, so the maps are read in order and the scan
+    stops at the first map past the department's run (gov.ie's firewall
+    challenges a client that reads all twenty). The lastmod is the last
+    edit, so an item published in the window has a lastmod on or after the
+    window's start: those are kept, titled from the address and dated on
+    fetch ("Published on"), as live. Same title filter and source ids as the
+    live run."""
+    import time
+    import xml.etree.ElementTree as ET
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    index = ET.fromstring(get_with_retry(session, SITEMAP_INDEX, timeout=60).content)
+    found: dict[str, Candidate] = {}
+    seen_department = False
+    for loc in index.iter(f"{ns}loc"):
+        url = (loc.text or "").strip()
+        if "/sitemap-en" not in url:              # the Irish-language maps repeat the items
+            continue
+        time.sleep(3)
+        root = ET.fromstring(get_with_retry(session, url, timeout=60).content)
+        here = False
+        for node in root.iter(f"{ns}url"):
+            page = (node.findtext(f"{ns}loc") or "").strip()
+            here = here or "/department-of-climate-energy-and-the-environment/" in page
+            m = _ITEM.search(page)
+            if not m or (node.findtext(f"{ns}lastmod") or "")[:10] < start:
+                continue
+            title = m.group(2).replace("-", " ").capitalize()
+            if _OFF_TOPIC.search(title) or not _ELECTRICITY.search(title):
+                continue
+            sid = f"ie-gov-{m.group(1)}-{slugify(m.group(2))}"
+            found.setdefault(sid, Candidate(sid, f"{_KIND[m.group(1)]}: {title}", None, page))
+        if seen_department and not here:
+            break
+        seen_department = seen_department or here
+    return f"{SITEMAP_INDEX} (department items edited since {start})", list(found.values())

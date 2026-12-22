@@ -81,3 +81,56 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 300:
         raise CollectorError(f"EEX article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill. The newsroom's news list takes a date window as plain GET
+# parameters and is server-rendered (no browser needed); each page links its
+# successor with a cHash, so the pager links are followed rather than built.
+# Read a month at a time to keep each pager short.
+ARCHIVE_LIST = f"{BASE}/en/newsroom/news"
+# Notices only: the newsroom also carries settlement prices, ECarbix
+# corrections, volume and trading reports, auction results and data alerts,
+# none of which may be collected (exchange price data is licensed); and the
+# DataSource licence-reporting reminders, which are not market news.
+_ARCHIVE_DROP = re.compile(
+    r"price|ecarbix|volume|trading results|auction results|results of the|"
+    r"monthly report|market data|data alert|statistic|turnover|mandatory reporting|products usage reporting|sftp discontinuation", re.I)
+
+
+def _month_windows(start: str, end: str):
+    y, m = int(start[:4]), int(start[5:7])
+    while f"{y}-{m:02d}" <= end[:7]:
+        nxt = (y + (m == 12), m % 12 + 1)
+        last = (datetime(*nxt, 1) - datetime(y, m, 1)).days
+        yield max(start, f"{y}-{m:02d}-01"), min(end, f"{y}-{m:02d}-{last:02d}")
+        y, m = nxt
+
+
+def discover_archive(session, start: str, end: str):
+    from core import get_with_retry
+    found: dict[str, Candidate] = {}
+    for lo, hi in _month_windows(start, end):
+        url = ARCHIVE_LIST
+        params = {"tx_news_pi1[search][subject]": "",
+                  "tx_news_pi1[search][fromDate]": lo, "tx_news_pi1[search][toDate]": hi}
+        for _ in range(30):
+            r = get_with_retry(session, url, timeout=60, params=params)
+            soup = BeautifulSoup(r.text, "html.parser")
+            for row in soup.select("table.news-list tr"):
+                a = row.select_one('a[href*="/newsroom/detail"]')
+                stamp = row.select_one("time[datetime]")
+                if not a or not stamp:
+                    continue
+                day = stamp["datetime"][:10]
+                title = " ".join((a.get("title") or a.get_text(" ", strip=True)).split())
+                if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", day) or len(title) < 20 \
+                        or _ARCHIVE_DROP.search(title):
+                    continue
+                link = urljoin(BASE, a["href"])
+                sid = f"eex-{_news_uid(link)}"
+                found.setdefault(sid, Candidate(sid, title, day, link))
+            nxt = soup.select_one('li.next a[href*="currentPage"]')
+            if not nxt:
+                break
+            url, params = urljoin(BASE, nxt["href"]), None
+    return f"{ARCHIVE_LIST}?tx_news_pi1[search][fromDate/toDate] (monthly, paged)", list(found.values())

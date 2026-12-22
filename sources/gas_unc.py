@@ -20,6 +20,7 @@ modification proposal itself when it is served as a PDF.
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from urllib.parse import urljoin
 
@@ -43,6 +44,35 @@ _UPDATED = re.compile(
 _NUMBER = re.compile(r"^\s*(\d{4}[A-Z]{0,3})\b")
 
 
+def _parse_rows(html, found: dict) -> int:
+    """Add the listed modifications to found (undated); return the rows read."""
+    rows = BeautifulSoup(html, "html.parser").select("div.views-row a.node--type-modification[href]")
+    for a in rows:
+        h2 = a.find("h2")
+        if not h2:
+            continue
+        heading = " ".join(h2.get_text(" ", strip=True).split())
+        m = _NUMBER.match(heading)
+        if not m:
+            continue
+        status_el = a.select_one(".field--name-field-status")
+        status = " ".join(status_el.get_text(" ", strip=True).split()) if status_el else ""
+        title = f"UNC Modification {heading}" + (f" ({status})" if status else "")
+        sid = f"gas-unc-{m.group(1)[:4]}"
+        found.setdefault(sid, Candidate(sid, title, None, urljoin(BASE, a["href"])))
+    return len(rows)
+
+
+def _updated(text: str) -> str | None:
+    m = _UPDATED.search(" ".join(text.split()))
+    if not m:
+        return None
+    try:
+        return datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)}", "%d %B %Y").date().isoformat()
+    except ValueError:
+        return None
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     for page in range(PAGES):
@@ -52,25 +82,38 @@ def discover(session):
             if page == 0:
                 raise
             break
-        rows = BeautifulSoup(r.text, "html.parser").select("div.views-row a.node--type-modification[href]")
-        if not rows:
+        if not _parse_rows(r.text, found):
             break
-        for a in rows:
-            h2 = a.find("h2")
-            if not h2:
-                continue
-            heading = " ".join(h2.get_text(" ", strip=True).split())
-            m = _NUMBER.match(heading)
-            if not m:
-                continue
-            status_el = a.select_one(".field--name-field-status")
-            status = " ".join(status_el.get_text(" ", strip=True).split()) if status_el else ""
-            title = f"UNC Modification {heading}" + (f" ({status})" if status else "")
-            sid = f"gas-unc-{m.group(1)[:4]}"
-            found.setdefault(sid, Candidate(sid, title, None, urljoin(BASE, a["href"])))
     if not found:
         raise UpstreamUnavailable("Joint Office modifications listing returned no rows (layout may have changed)")
     return LISTING, list(found.values())
+
+
+ARCHIVE_PAGES = 3                              # fifty modifications a page
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the listing sorted by modification number, fifty a page, three
+    pages (back to about 0800, audit Dec 2026). The listing has no date, so
+    each modification page is read here for its "Last updated" date, the same
+    date fetch_content takes; a modification updated after the window is
+    left to the live run."""
+    found: dict[str, Candidate] = {}
+    for page in range(ARCHIVE_PAGES):
+        r = get_with_retry(session, LISTING, timeout=45, params={
+            "items_per_page": "50", "sort_by": "field_modification_code",
+            "sort_order": "DESC", "page": str(page)})
+        if not _parse_rows(r.text, found):
+            break
+    for c in found.values():
+        try:
+            r = get_with_retry(session, c.url, timeout=45)
+        except CollectorError:
+            continue
+        main = BeautifulSoup(r.text, "html.parser").find("main")
+        c.publication_date = _updated(main.get_text(" ") if main else r.text)
+        time.sleep(0.3)
+    return f"{LISTING} (sorted by number, 50 a page, {ARCHIVE_PAGES} pages)", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -80,13 +123,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     attachment = main.select_one('a[href*="/dl-mod-attachment/"]')
     attachment_url = urljoin(BASE, attachment["href"]) if attachment else None
     text = html_to_text(main)
-    m = _UPDATED.search(" ".join(text.split()))
-    if m:
-        try:
-            candidate.publication_date = datetime.strptime(
-                f"{m.group(1)} {m.group(2)} {m.group(3)}", "%d %B %Y").date().isoformat()
-        except ValueError:
-            pass
+    updated = _updated(text)
+    if updated:
+        candidate.publication_date = updated
     if attachment_url:
         try:
             ar = get_with_retry(session, attachment_url, timeout=90)

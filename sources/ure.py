@@ -75,3 +75,49 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 300:
         raise CollectorError(f"URE page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+ARCHIVE = f"{LISTING}?archiwum=1"
+
+
+def _listing_rows(html: str):
+    """(source id, title, date, url) for each article row of a listing page.
+    The link text is the headline followed by the date in Polish words (the
+    live run keeps it as the title, so it is kept here too)."""
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.find_all("a", href=True):
+        m = ARTICLE.search(a["href"])
+        title = " ".join(a.get_text(" ", strip=True).split())
+        if not m or len(title) < 20:
+            continue
+        row = a.find_parent("li") or a.parent
+        d = _DATE_PL.search(title) or _DATE_PL.search(" ".join(row.get_text(" ", strip=True).split()))
+        day = None
+        if d:
+            try:
+                day = datetime(int(d.group(3)), PL_MONTHS[d.group(2).lower()],
+                               int(d.group(1))).date().isoformat()
+            except (ValueError, KeyError):
+                pass
+        yield f"ure-{m.group(1)}", title, day, urljoin(BASE, a["href"])
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill. The news listing (?page=N, twenty a page) runs back only to
+    30 June 2026; older items are in the archive view (?archiwum=1&page=N).
+    Both are walked newest first until a page reaches before the window.
+    Same source ids as the live run; the date is read from the row."""
+    found: dict[str, Candidate] = {}
+    for base, sep in ((LISTING, "?"), (ARCHIVE, "&")):
+        for page in range(60):
+            r = get_with_retry(session, base if page == 0 else f"{base}{sep}page={page}", timeout=45)
+            days = []
+            for sid, title, day, url in _listing_rows(r.text):
+                if not day:
+                    continue
+                days.append(day)
+                if start <= day <= end:
+                    found.setdefault(sid, Candidate(sid, title, day, url))
+            if not days or min(days) < start:
+                break
+    return f"{LISTING}?page=N + {ARCHIVE}&page=N", list(found.values())

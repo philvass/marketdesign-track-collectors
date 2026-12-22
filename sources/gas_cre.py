@@ -99,3 +99,64 @@ def fetch_content(session, candidate: Candidate) -> str:
         except CollectorError:
             pass
     return text[:MAX_CONTENT_CHARS]
+
+
+# ── Backfill ──────────────────────────────────────────────────────────────
+# As sources/cre.py: paging the Solr listing is Cloudflare-blocked and
+# robots.txt disallows ?tx_solr URLs, but the TYPO3 sitemap is open. Its
+# index lists signed page URLs (cHash). A sitemap entry has no publication
+# date or sector, so each page last edited in or after the window is read for
+# its first <time> (publication), its sector labels (kept: "Gaz") and its
+# deliberation number, which gives the same id the live listing gives.
+import re as _re
+import xml.etree.ElementTree as _ET
+
+_SM = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+_KEEP_PATHS = ("/documents/deliberations/", "/documents/consultations-publiques/")
+_NUMBER = _re.compile(r"N°\s*:?\s*(\d{4}-\d+)")
+
+
+def discover_archive(session, start: str, end: str):
+    idx = _ET.fromstring(get_with_retry(session, urljoin(BASE, "sitemap.xml"), timeout=60).content)
+    pages = [(x.findtext("sm:loc", default="", namespaces=_SM) or "").strip()
+             for x in idx.findall(".//sm:sitemap", _SM)]
+    urls = []
+    for page in pages:
+        try:
+            root = _ET.fromstring(get_with_retry(session, page, timeout=60).content)
+        except (CollectorError, _ET.ParseError):
+            continue
+        for u in root.findall(".//sm:url", _SM):
+            loc = (u.findtext("sm:loc", default="", namespaces=_SM) or "").strip()
+            lastmod = (u.findtext("sm:lastmod", default="", namespaces=_SM) or "")[:10]
+            # A page last edited before the window cannot have been published in it.
+            if any(p in loc for p in _KEEP_PATHS) and lastmod >= start:
+                urls.append(loc)
+    found: dict[str, Candidate] = {}
+    for url in urls:
+        try:
+            r = get_with_retry(session, url, timeout=45)
+        except CollectorError:
+            continue
+        soup = BeautifulSoup(r.text, "html.parser")
+        day = None
+        for t in soup.select("time[datetime]"):
+            day = _iso_date(t)
+            if day:
+                break
+        if not day or not (start <= day <= end):
+            continue
+        labels = {x.get_text(" ", strip=True) for x in soup.select(".card-labels .label")}
+        if "Gaz" not in labels:
+            continue
+        # The page's first <h1> is the logo; the document title is in og:title / <title>.
+        og = soup.find("meta", attrs={"property": "og:title"})
+        raw = (og.get("content") if og else "") or (soup.title.get_text() if soup.title else "")
+        title = " ".join(raw.split(" | ")[0].split())
+        if not title or is_noise(title):
+            continue
+        num_el = soup.select_one("strong.card-number")
+        m = _NUMBER.search(num_el.get_text(" ", strip=True)) if num_el else None
+        c = Candidate(_source_id(url, f"N°{m.group(1)}" if m else None), title, day, url)
+        found.setdefault(c.source_id, c)
+    return f"{BASE}sitemap.xml (deliberations, consultations; Gaz)", list(found.values())

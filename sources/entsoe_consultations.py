@@ -103,3 +103,50 @@ def fetch_content(session, candidate: Candidate) -> str:
             label = "closed" if c.group(1).lower() == "closed" else "closes"
             text = f"Consultation {label} {closing}.\n\n{text}"
     return text[:MAX_CONTENT_CHARS]
+
+
+def _finder_cards(session, start: str, end: str):
+    """Backfill helper: walk the finder (?b_start=N, thirty a page, newest
+    date first) and yield (card, href, title, provisional date) for cards that
+    may have opened in the window. A card shows "Opened <date>" while open and
+    "Closed <date>" after; a consultation runs at most a few months, so a
+    closing date up to 120 days past the window still qualifies, and paging
+    stops once a page's dates are all before the window."""
+    import time
+    from datetime import date, timedelta
+    late = (date.fromisoformat(end) + timedelta(days=120)).isoformat()
+    for page in range(20):
+        if page:
+            time.sleep(5)                     # robots.txt Crawl-delay: 5
+        r = get_with_retry(session, f"{LISTING}?b_start={30 * page}" if page else LISTING, timeout=60)
+        cards = BeautifulSoup(r.text, "html.parser").select("li.dss-card")
+        days = []
+        for card in cards:
+            a = card.select_one("h2 a[href], h3 a[href], a[href]")
+            stamp = card.select_one(".cs-date-delta")
+            m = re.search(r"(Opened|Closes|Closed)\s+(\d{1,2})\s+([A-Za-z]{3,9})\s+(20\d{2})",
+                          stamp.get_text(" ", strip=True) if stamp else "")
+            day = _parse(m.group(2), m.group(3), m.group(4)) if m else None
+            if not a or not day:
+                continue
+            days.append(day)
+            href = a["href"].split("?")[0]
+            title = " ".join(a.get_text(" ", strip=True).split())
+            opened = m.group(1).lower() == "opened"
+            if (opened and start <= day <= end) or (not opened and start <= day <= late):
+                yield card, href, title, (day if opened else None)
+        if len(cards) < 30 or not days or max(days) < start:
+            break
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the finder's cards for the window, dated on fetch ("Opened")."""
+    found: dict[str, Candidate] = {}
+    for card, href, title, day in _finder_cards(session, start, end):
+        if "consultations.entsoe.eu" not in href or len(title) < 12 or _OFF_TOPIC.search(href):
+            continue
+        sid = f"entsoe-cons-{slugify(href.rstrip('/').split('/')[-1])}"
+        c = Candidate(sid, title, day, href)
+        c.state = "OPEN" if "closed" not in " ".join(card.get("class") or []) else "CLOSED"
+        found.setdefault(sid, c)
+    return f"{LISTING}?b_start=N", list(found.values())

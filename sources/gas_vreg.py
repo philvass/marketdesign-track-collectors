@@ -59,45 +59,57 @@ def _date(text: str) -> str | None:
         return None
 
 
-def discover(session):
+def discover(session, pages=(0,), stop_before=None):
+    """The newest page of each list; for a backfill, `pages` walks further
+    and a list stops once a whole page is dated before `stop_before` (the API
+    is not strictly date-sorted, so one old card does not end the walk)."""
     found: dict[str, Candidate] = {}
     cards_seen = 0
     errors = []
     for kind, url, prefix in PER_LIST:
-        try:
-            results = get_with_retry(session, url, timeout=45).json().get("results") or []
-        except (CollectorError, ValueError) as exc:
-            errors.append(f"{kind}: {exc}")
-            continue
-        for row in results:
-            soup = BeautifulSoup("".join(row.get("teaser") or []), "html.parser")
-            for svg in soup("svg"):
-                svg.decompose()
-            a = soup.find("a", href=lambda h: h and h.startswith(prefix))
-            lines = [" ".join(s.split()) for s in soup.get_text("\n", strip=True).split("\n")]
-            lines = [s for s in lines if s and s not in ("Nieuw", "Nieuwsartikel", "Persbericht", "persbericht")]
-            if not a or not lines:
-                continue
-            cards_seen += 1
-            flat = " ".join(lines).replace("​", "")
-            head = soup.find(["h2", "h3"])
-            title = " ".join(head.get_text(" ", strip=True).split()) if head else lines[0]
-            if _REF.match(lines[0]) and len(lines) > 1:
-                # A card headed by its reference: the lines under it, up to the date, say what it is.
-                body = " ".join(l for l in lines[1:] if not _DATE.fullmatch(l)
-                                and l not in ("Meer info", "Lees meer") and not re.fullmatch(r"\d+ documents?", l))
-                title = f"{lines[0]}: {body}"
-            title = title.replace("​", "").strip()
-            if not _GAS.search(flat) or _SKIP.search(flat) or _PER_OPERATOR.search(flat):
-                continue
-            sid = f"gas-vreg-{kind}-{slugify(a['href'].rstrip('/').split('/')[-1], 70)}"
-            found.setdefault(sid, Candidate(sid, title[:300], _date(flat), urljoin(BASE, a["href"])))
+        for page in pages:
+            try:
+                results = get_with_retry(session, url.replace("page=0", f"page={page}"),
+                                         timeout=45).json().get("results") or []
+            except (CollectorError, ValueError) as exc:
+                errors.append(f"{kind}: {exc}")
+                break
+            page_dates = []
+            for row in results:
+                soup = BeautifulSoup("".join(row.get("teaser") or []), "html.parser")
+                for svg in soup("svg"):
+                    svg.decompose()
+                a = soup.find("a", href=lambda h: h and h.startswith(prefix))
+                lines = [" ".join(s.split()) for s in soup.get_text("\n", strip=True).split("\n")]
+                lines = [s for s in lines if s and s not in ("Nieuw", "Nieuwsartikel", "Persbericht", "persbericht")]
+                if not a or not lines:
+                    continue
+                cards_seen += 1
+                flat = " ".join(lines).replace("​", "")
+                head = soup.find(["h2", "h3"])
+                title = " ".join(head.get_text(" ", strip=True).split()) if head else lines[0]
+                if _REF.match(lines[0]) and len(lines) > 1:
+                    # A card headed by its reference: the lines under it, up to the date, say what it is.
+                    body = " ".join(l for l in lines[1:] if not _DATE.fullmatch(l)
+                                    and l not in ("Meer info", "Lees meer") and not re.fullmatch(r"\d+ documents?", l))
+                    title = f"{lines[0]}: {body}"
+                title = title.replace("​", "").strip()
+                day = _date(flat)
+                if day:
+                    page_dates.append(day)
+                if not _GAS.search(flat) or _SKIP.search(flat) or _PER_OPERATOR.search(flat):
+                    continue
+                sid = f"gas-vreg-{kind}-{slugify(a['href'].rstrip('/').split('/')[-1], 70)}"
+                found.setdefault(sid, Candidate(sid, title[:300], day, urljoin(BASE, a["href"])))
+            if not results or (stop_before and page_dates and max(page_dates) < stop_before):
+                break
     if not cards_seen:
         raise UpstreamUnavailable("Vlaamse Nutsregulator search endpoints returned no cards. "
                                   + " | ".join(errors)[:300])
     if not found:
         raise QuietRun("No gas rule item among the newest Vlaamse Nutsregulator publications", seen=cards_seen)
-    return f"{DOCUMENTS} + {NEWS} (gas filter)", list(found.values())
+    paged = " (pages %d-%d)" % (pages[0], pages[-1]) if len(pages) > 1 else ""
+    return f"{DOCUMENTS} + {NEWS} (gas filter){paged}", list(found.values())
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -124,3 +136,8 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Vlaamse Nutsregulator page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: both search APIs with page=0..N."""
+    return discover(session, pages=tuple(range(0, 15)), stop_before=start)

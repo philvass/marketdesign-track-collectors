@@ -39,10 +39,10 @@ _DROP = re.compile(
     r"new member|welcomes|annual report|anniversary|conference|award|general assembly|^meet ", re.I)
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
     links = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         url = NEWS if page == 0 else f"{NEWS}?page={page}"
         try:
             r = get_with_retry(session, url, timeout=45)
@@ -51,22 +51,27 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days = []
         for a in soup.select("h2 a[href]"):
             m = _ITEM.match(a["href"])
             if not m:
                 continue
             links += 1
+            page_days.append(f"{m.group(1)}-{m.group(2)}-{m.group(3)}")
             title = " ".join(a.get_text(" ", strip=True).split())
             if not title or _DROP.search(title):
                 continue
             sid = f"bsp-{m.group(1)}{m.group(2)}{m.group(3)}-{slugify(m.group(4), 60)}"
             found.setdefault(sid, Candidate(sid, title, f"{m.group(1)}-{m.group(2)}-{m.group(3)}",
                                             urljoin(BASE, a["href"])))
+        # Backfill: newest first, so stop after the first page that ends before the window.
+        if stop_before and (not page_days or min(page_days) < stop_before):
+            break
     if not links:
         raise CollectorError("BSP news listing carried no article links: markup changed")
     if not found:
         raise CollectorError("BSP: every listed article was filtered out; check the title filter")
-    return NEWS, list(found.values())[:MAX_ITEMS]
+    return NEWS, list(found.values())[:None if pages is not None else MAX_ITEMS]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -88,3 +93,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"BSP article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the news listing with ?page=N, newest first."""
+    _, found = discover(session, pages=range(0, 40), stop_before=start)
+    return f"{NEWS}?page=N", found

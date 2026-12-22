@@ -83,3 +83,39 @@ def fetch_content(session, candidate: Candidate) -> str:
         except ValueError:
             pass
     return text[:MAX_CONTENT_CHARS]
+
+
+_PORTLET = "com_liferay_asset_publisher_web_portlet_AssetPublisherPortlet_INSTANCE_jHcutk7EwOHY"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the asset publisher's own pager (_cur=N, twenty a page,
+    newest first), rendered as live. The listing is undated, so the last
+    release on each page is read for its date and paging stops once that is
+    before the window. Coverage and out-of-scope titles are dropped here
+    (the runner does not apply is_out_of_scope to undated candidates); the
+    rest are dated on fetch, as live. Same source ids."""
+    found: dict[str, Candidate] = {}
+    for cur in range(1, 16):
+        url = LISTING if cur == 1 else f"{LISTING}?p_p_id={_PORTLET}&p_p_lifecycle=0&_{_PORTLET}_cur={cur}"
+        soup = BeautifulSoup(render_html(url, timeout=120, virtual_time_ms=15000), "html.parser")
+        page: list[Candidate] = []
+        for a in soup.select("a.asset-title[href]"):
+            title = _clean_title(a.get_text(" ", strip=True))
+            if len(title) < 12:
+                continue
+            link = urljoin(BASE, a["href"]).split("?", 1)[0]
+            page.append(Candidate(f"nyiso-{slugify(link.rstrip('/').split('/')[-1])}", title, None, link))
+        if not page:
+            break
+        for c in page:
+            if not is_out_of_scope(c):
+                found.setdefault(c.source_id, c)
+        probe = Candidate(page[-1].source_id, page[-1].title, None, page[-1].url)
+        try:
+            fetch_content(session, probe)
+        except Exception:
+            continue
+        if probe.publication_date and probe.publication_date < start:
+            break
+    return f"{LISTING} (_cur=N, rendered)", list(found.values())

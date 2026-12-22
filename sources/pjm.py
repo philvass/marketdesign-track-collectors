@@ -118,3 +118,43 @@ def fetch_content(session, candidate: Candidate) -> str:
     soup = BeautifulSoup(r.text, "html.parser")
     main = soup.select_one(".entry-content") or soup.find("article") or soup.find("main") or soup
     return html_to_text(main)[:MAX_CONTENT_CHARS]
+
+
+WP_API = "https://insidelines.pjm.com/wp-json/wp/v2/posts"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the site's WordPress API with after/before, 100 posts a page.
+
+    The feed only pages back through ?paged=N; the API returns the same posts
+    (link, date, full body) for a date window directly. robots.txt closes
+    only /wp-admin/.
+    """
+    found: dict[str, Candidate] = {}
+    base = (f"{WP_API}?after={start}T00:00:00&before={end}T23:59:59"
+            "&per_page=100&orderby=date&order=desc&_fields=id,date,link,title,content")
+    for page in range(1, 20):
+        r = get_with_retry(session, f"{base}&page={page}", timeout=60)
+        if is_challenge_page(r):
+            raise UpstreamUnavailable(f"PJM Inside Lines API {challenge_reason(r)}")
+        try:
+            posts = r.json()
+        except ValueError:
+            raise UpstreamUnavailable(f"PJM Inside Lines API did not return JSON — {_diagnose(r)}")
+        if not isinstance(posts, list):
+            break                   # past the last page WordPress answers with an error object
+        for post in posts:
+            try:
+                link, day = post["link"], post["date"][:10]
+                title = BeautifulSoup(post["title"]["rendered"], "html.parser").get_text(" ", strip=True)
+            except (KeyError, TypeError):
+                continue
+            title = " ".join(title.split())
+            if not title or not link:
+                continue
+            sid = f"pjm-{slugify(link.rstrip('/').split('/')[-1])}"
+            _BODIES[sid] = (post.get("content") or {}).get("rendered") or ""
+            found.setdefault(sid, Candidate(sid, title, day, link))
+        if len(posts) < 100:
+            break
+    return f"{base} (paged)", list(found.values())

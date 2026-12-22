@@ -55,7 +55,7 @@ SELECT DISTINCT ?celex ?date ?title WHERE {
         cdm:expression_title ?title .
   FILTER(STRSTARTS(STR(?dir), "%s"))
   FILTER(STRSTARTS(STR(?celex), "3"))
-  FILTER(?date >= "%s"^^xsd:date)
+  FILTER(?date >= "%s"^^xsd:date)%s
 } ORDER BY DESC(?date) LIMIT %d"""
 
 # Directory codes are assigned some time after the record itself appears, so a
@@ -74,13 +74,14 @@ SELECT DISTINCT ?celex ?date ?title WHERE {
   FILTER(CONTAINS(LCASE(STR(?title)), "electricity")
       || CONTAINS(LCASE(STR(?title)), "energy market")
       || CONTAINS(LCASE(STR(?title)), "guarantees of origin")
-      || CONTAINS(LCASE(STR(?title)), "emission allowance"))
+      || CONTAINS(LCASE(STR(?title)), "emission allowance"))%s
 } ORDER BY DESC(?date) LIMIT %d"""
 
 
-def discover(session):
-    since = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
-    query = QUERY % (DIRECTORY_ENERGY, since, LIMIT)
+def discover(session, since=None, until=None, limit=LIMIT):
+    since = since or (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
+    upper = f'\n  FILTER(?date <= "{until}"^^xsd:date)' if until else ""
+    query = QUERY % (DIRECTORY_ENERGY, since, upper, limit)
 
     def ask(sparql_query: str) -> list:
         u = f"{SPARQL}?" + urllib.parse.urlencode({
@@ -95,7 +96,7 @@ def discover(session):
 
     rows = ask(query)
     try:
-        rows += ask(QUERY_KEYWORD % (since, LIMIT))
+        rows += ask(QUERY_KEYWORD % (since, upper, limit))
     except UpstreamUnavailable:
         pass
 
@@ -111,6 +112,8 @@ def discover(session):
         found.setdefault(sid, Candidate(sid, title, published, url_doc))
 
     if not found:
+        if until:
+            return f"{SPARQL} (directory code 12, {since}..{until})", []
         raise QuietRun(
             f"no energy acts indexed in CELLAR since {since}")
     return f"{SPARQL} (directory code 12, since {since})", list(found.values())
@@ -153,3 +156,8 @@ def fetch_content(session, candidate: Candidate) -> str:
             return text[:MAX_CONTENT_CHARS]
         last = "too little text"
     raise CollectorError(f"The Publications Office returned no text for CELEX {m.group(1)} ({last}): {candidate.url}")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same two SPARQL queries bounded to the window, without the live cap."""
+    return discover(session, since=start, until=end, limit=2000)

@@ -51,24 +51,30 @@ def _get(session, url):
         _last_request = time.monotonic()
 
 
-def discover(session):
-    r = _get(session, LISTING)
-    soup = BeautifulSoup(r.text, "html.parser")
+def discover(session, pages=(LISTING,), stop_before=None, limit=MAX_ITEMS):
     found: dict[str, Candidate] = {}
-    for a in soup.select('a[href*="/nytt-fra-rme/"]'):
-        m = _ITEM.search(a["href"])
-        head = a.select_one("h3")
-        if not m or not head:
-            continue
-        title = " ".join(head.get_text(" ", strip=True).split())
-        meta = a.select_one(".n-pagelist-item-content-meta")
-        d = _DATE.search(meta.get_text() if meta else "")
-        if not title:
-            continue
-        sid = f"rme-{slugify(m.group(1), max_len=140)}"
-        found.setdefault(sid, Candidate(sid, title, f"{d.group(3)}-{d.group(2)}-{d.group(1)}" if d else None,
-                                        urljoin(BASE, a["href"])))
-        if len(found) >= MAX_ITEMS:
+    for url in pages:
+        soup = BeautifulSoup(_get(session, url).text, "html.parser")
+        days = []
+        for a in soup.select('a[href*="/nytt-fra-rme/"]'):
+            m = _ITEM.search(a["href"])
+            head = a.select_one("h3")
+            if not m or not head:
+                continue
+            title = " ".join(head.get_text(" ", strip=True).split())
+            meta = a.select_one(".n-pagelist-item-content-meta")
+            d = _DATE.search(meta.get_text() if meta else "")
+            if d:
+                days.append(f"{d.group(3)}-{d.group(2)}-{d.group(1)}")
+            if not title:
+                continue
+            sid = f"rme-{slugify(m.group(1), max_len=140)}"
+            found.setdefault(sid, Candidate(sid, title, f"{d.group(3)}-{d.group(2)}-{d.group(1)}" if d else None,
+                                            urljoin(BASE, a["href"])))
+            if len(found) >= limit:
+                break
+        # Backfill: newest first; the last row decides (a pinned item may sit on top).
+        if stop_before and (not days or days[-1] < stop_before):
             break
     if not found:
         raise CollectorError("RME news list yielded no items: markup changed")
@@ -86,3 +92,10 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text.strip()) < 200:
         raise CollectorError(f"RME page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the list's ?page=N pager (thirty a page), with the 20 s crawl delay."""
+    pages = [LISTING] + [f"{LISTING}?page={n}" for n in range(2, 15)]
+    _, found = discover(session, pages=pages, stop_before=start, limit=100000)
+    return f"{LISTING}?page=N", found

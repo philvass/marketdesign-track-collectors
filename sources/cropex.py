@@ -37,10 +37,10 @@ _DROP = re.compile(
     r"radno vrijeme|novi član|čestit|konferencij|radionic|održavanj", re.I)
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
     entries = 0
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         url = LISTING if page == 0 else f"{LISTING}?start={page * PAGE_SIZE}"
         try:
             r = get_with_retry(session, url, timeout=45)
@@ -49,12 +49,15 @@ def discover(session):
                 raise
             break
         soup = BeautifulSoup(r.text, "html.parser")
+        page_days = []
         for item in soup.select(".item-content"):
             a = item.select_one("h3 a[href]")
             m = _ITEM.match(a["href"]) if a else None
             if not m:
                 continue
             entries += 1
+            stamp = item.select_one("time[datetime]")
+            page_days.append(stamp["datetime"][:10] if stamp else "")
             title = " ".join(a.get_text(" ", strip=True).split())
             if not title or _DROP.search(title):
                 continue
@@ -62,6 +65,9 @@ def discover(session):
             date = when["datetime"][:10] if when else None
             sid = f"cropex-{slugify(m.group(1))}"
             found.setdefault(sid, Candidate(sid, title, date, urljoin(BASE, a["href"])))
+        # Backfill: newest first, so stop once a page ends before the window.
+        if stop_before and (not page_days or min(page_days) < stop_before):
+            break
     if not entries:
         raise CollectorError("CROPEX notices listing carried no entries: markup changed")
     if not found:
@@ -79,3 +85,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"CROPEX notice yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the notices listing with ?start=N (six a page, newest first)."""
+    _, found = discover(session, pages=range(0, 60), stop_before=start)
+    return f"{LISTING}?start=N", found

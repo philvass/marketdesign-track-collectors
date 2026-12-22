@@ -86,3 +86,44 @@ def fetch_content(session, candidate: Candidate) -> str:
 from sources.gov_common import market_design_only  # noqa: E402
 
 discover = market_design_only(discover, INSTITUTION)
+
+
+_LISTINGS = ("https://www.economy.gov.sk/press", "https://www.economy.gov.sk/top")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the feed holds about six months, so walk the press and "top"
+    listings (?page=N, nine a page, newest first) until a page ends before the
+    window. Same keyword and market-design tests and source ids as the feed."""
+    from datetime import date as _date
+    from sources.gov_common import is_market_design
+
+    found: dict[str, Candidate] = {}
+    for listing in _LISTINGS:
+        for page in range(1, 40):
+            r = get_with_retry(session, listing if page == 1 else f"{listing}?page={page}", timeout=45)
+            soup = BeautifulSoup(r.text, "html.parser")
+            days = []
+            for item in soup.select("div.news"):
+                head = item.select_one(".news-header")
+                h1 = item.select_one("h1")
+                more = item.select_one("a.read-more[href]")
+                m = re.search(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(20\d{2})", head.get_text(" ", strip=True) if head else "")
+                if not (h1 and more and m):
+                    continue
+                try:
+                    day = _date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+                except ValueError:
+                    continue
+                days.append(day)
+                title = " ".join(h1.get_text(" ", strip=True).split())
+                summary = " ".join((item.select_one("p") or h1).get_text(" ", strip=True).split())
+                link = more["href"]
+                if not (start <= day <= end) or not _ELECTRICITY.search(f"{title} {summary}") \
+                        or not is_market_design(title):
+                    continue
+                sid = f"sk_gov-{slugify(link.rstrip('/').split('/')[-1], 140)}"
+                found.setdefault(sid, Candidate(sid, title, day, link))
+            if not days or min(days) < start:
+                break
+    return f"{_LISTINGS[0]}?page=N + /top?page=N", list(found.values())

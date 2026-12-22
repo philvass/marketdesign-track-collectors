@@ -99,3 +99,46 @@ def fetch_content(session, candidate: Candidate) -> str:
 from sources.gov_common import market_design_only  # noqa: E402
 
 discover = market_design_only(discover, INSTITUTION)
+
+
+LISTING = "https://www.gov.si/novice/?org%5B%5D={org}"
+# 4450 is the current ministry; until the handover of June 2026 energy sat with
+# the ministry for the environment, climate and energy, whose news is now
+# filed under its successor, the environment ministry (31).
+ARCHIVE_ORGS = (4450, 31)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the portal's news list per ministry, &start=N (20 a page,
+    newest first); the feed holds only the newest hundred. Same electricity
+    filter and market-design title test as the live run."""
+    from sources.gov_common import is_market_design
+
+    found: dict[str, Candidate] = {}
+    for org in ARCHIVE_ORGS:
+        listing = LISTING.format(org=org)
+        for page in range(60):
+            r = get_with_retry(session, f"{listing}&start={page * 20}", timeout=45)
+            soup = BeautifulSoup(r.text, "html.parser")
+            days = []
+            for li in soup.select("li.list-item"):
+                a = li.select_one("h3.title a[href]")
+                stamp = li.select_one("time[datetime]")
+                if not a or not stamp or not a["href"].startswith("/novice/20"):
+                    continue
+                day = stamp["datetime"][:10]
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                    continue
+                days.append(day)
+                title = " ".join(a.get_text(" ", strip=True).split())
+                lead_el = li.select_one(".content")
+                lead = " ".join(lead_el.get_text(" ", strip=True).split()) if lead_el else ""
+                if (not title or not (start <= day <= end) or _NOT.search(title)
+                        or not _ELECTRICITY.search(f"{title} {lead}") or not is_market_design(title)):
+                    continue
+                link = "https://www.gov.si" + a["href"]
+                sid = f"si_gov-{slugify(link.rstrip('/').split('/')[-1])}"
+                found.setdefault(sid, Candidate(sid, title, day, link))
+            if not days or min(days) < start:
+                break
+    return LISTING.format(org="4450|31") + "&start=N", list(found.values())

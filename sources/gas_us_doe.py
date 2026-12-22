@@ -69,10 +69,11 @@ def order_in_scope(description: str) -> bool:
     return bool(_DECISION.search(description)) or not _AUTHORISATION.search(description)
 
 
-def _listing_urls(session) -> list[str]:
+def _listing_urls(session, years: list[int] | None = None) -> list[str]:
     """The order table of this year (and, in January, of last year)."""
-    today = date.today()
-    years = [today.year] + ([today.year - 1] if today.month == 1 else [])
+    if years is None:
+        today = date.today()
+        years = [today.year] + ([today.year - 1] if today.month == 1 else [])
     urls: dict[int, str] = {}
     try:
         soup = BeautifulSoup(get_with_retry(session, DOCKET_ROOM, timeout=45).text, "html.parser")
@@ -85,10 +86,10 @@ def _listing_urls(session) -> list[str]:
     return [urls.get(y) or LISTING.format(year=y) for y in years]
 
 
-def _orders(session) -> tuple[list[Candidate], int]:
+def _orders(session, years: list[int] | None = None) -> tuple[list[Candidate], int]:
     found: dict[str, Candidate] = {}
     seen = 0
-    for url in _listing_urls(session):
+    for url in _listing_urls(session, years):
         try:
             r = get_with_retry(session, url, timeout=60)
         except CollectorError:
@@ -172,3 +173,15 @@ def fetch_content(session, candidate: Candidate) -> str:
     soup = BeautifulSoup(r.text, "html.parser")
     main = soup.find("main") or soup.find("article") or soup
     return html_to_text(main)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the order table of each year in the window, which lists
+    every order of that year. The newsroom is not backfilled: its search is
+    closed by robots.txt and the sitemap is a stale snapshot (regenerated in
+    April 2026, lastmod is an edit date, no titles)."""
+    years = list(range(int(start[:4]), int(end[:4]) + 1))
+    orders, rows = _orders(session, years)
+    if not rows:
+        raise UpstreamUnavailable("The DOE order listing showed no rows for " + ", ".join(map(str, years)))
+    return " + ".join(LISTING.format(year=y) for y in years), orders

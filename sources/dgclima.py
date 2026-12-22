@@ -83,18 +83,23 @@ def discover(session):
 DATE_REFINED_ON_FETCH = True
 
 
-def _latest_published(data) -> str | None:
-    """Newest publication stage date on a Better Regulation initiative.
-
-    An initiative accumulates stages, and the one that matters for a monitor
-    is the most recent, because that is what changed.
-    """
+def _stage_dates(data) -> list[str]:
     stamps = []
     for pub in data.get("publications") or []:
         # The API stamps dates as "2026/08/25 12:20:31", not ISO.
         raw = str(pub.get("publishedDate") or "")[:10].replace("/", "-")
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
             stamps.append(raw)
+    return stamps
+
+
+def _latest_published(data) -> str | None:
+    """Newest publication stage date on a Better Regulation initiative.
+
+    An initiative accumulates stages, and the one that matters for a monitor
+    is the most recent, because that is what changed.
+    """
+    stamps = _stage_dates(data)
     if stamps:
         return max(stamps)
     # No published stage yet: fall back to when the initiative last changed,
@@ -113,7 +118,10 @@ def fetch_content(session, candidate: Candidate) -> str:
             raise CollectorError(f"BRP API invalid JSON for initiative {m.group(1)}: {exc}")
         if data.get("shortTitle"):
             candidate.title = " ".join(str(data["shortTitle"]).split())
-        candidate.publication_date = _latest_published(data) or candidate.publication_date
+        # An archive candidate is already dated by a stage inside its window
+        # (discover_archive); live candidates arrive undated.
+        if candidate.publication_date not in _stage_dates(data):
+            candidate.publication_date = _latest_published(data) or candidate.publication_date
         parts = []
         for key, label in (("reference", "Reference"), ("unit", "Unit"),
                            ("shortTitle", "Initiative"), ("dossierSummary", "Summary")):
@@ -142,3 +150,66 @@ def fetch_content(session, candidate: Candidate) -> str:
             candidate.title = title
     main = soup.find("main") or soup
     return html_to_text(main)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: news ?page=N (20 a page, newest first) until a page ends
+    before the window, plus CLIMA initiatives dated by the newest stage
+    published inside the window (not the newest stage overall)."""
+    found: dict[str, Candidate] = {}
+    for page in range(30):
+        r = get_with_retry(session, NEWS, params={"page": page} if page else None)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for article in soup.select("article.ecl-content-item"):
+            link = article.select_one("a[data-ecl-title-link][href]")
+            date = _iso(article.find("time"))
+            if not link or not date:
+                continue
+            days.append(date)
+            title = " ".join(link.get_text(" ", strip=True).split())
+            url = urljoin(r.url, link["href"])
+            if not (start <= date <= end) or not CARBON_RE.search(title) \
+                    or "climate.ec.europa.eu" not in url:
+                continue
+            slug = url.split("?", 1)[0].strip("/").split("/")[-1]
+            c = Candidate(f"dgclima-news-{slugify(slug.removesuffix('_en'))}", title, date, url)
+            found.setdefault(c.source_id, c)
+        if not days or min(days) < start:
+            break
+
+    # Initiatives: the search result carries only the current stage, so an
+    # initiative whose current stage dates are all before the window had no
+    # stage inside it; the rest are read in detail for their stage dates.
+    for page in range(5):
+        try:
+            r = get_with_retry(session, BRP_SEARCH, params={
+                "topic": "CLIMA", "language": "EN", "page": page, "size": 100})
+            content = (((r.json() or {}).get("initiativeResultDtoPage") or {}).get("content")) or []
+        except (CollectorError, ValueError):
+            break
+        for item in content:
+            iid, title = item.get("id"), " ".join(str(item.get("shortTitle") or "").split())
+            if iid is None or not title:
+                continue
+            current = [str(st.get(k) or "")[:10].replace("/", "-")
+                       for st in item.get("currentStatuses") or []
+                       for k in ("feedbackStartDate", "feedbackEndDate")]
+            current = [d for d in current if d]
+            if current and max(current) < start:
+                continue
+            iid = int(float(iid))
+            try:
+                data = get_with_retry(session, f"{BRP_DETAIL}/{iid}",
+                                      params={"language": "EN"}, timeout=45).json()
+            except (CollectorError, ValueError):
+                continue
+            inside = [d for d in _stage_dates(data) if start <= d <= end]
+            if not inside:
+                continue
+            url = f"https://ec.europa.eu/info/law/better-regulation/have-your-say/initiatives/{iid}"
+            c = Candidate(f"dgclima-initiative-{iid}", title, max(inside), url)
+            found.setdefault(c.source_id, c)
+        if len(content) < 100:
+            break
+    return f"{NEWS}?page=N + {BRP_SEARCH} (CLIMA)", list(found.values())

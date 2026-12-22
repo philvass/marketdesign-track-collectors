@@ -46,10 +46,10 @@ def _cards(session, page: int):
     return BeautifulSoup(r.text, "html.parser").select("div.card-body")
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
     seen = 0
-    for page in range(1, PAGES + 1):
+    for page in (pages if pages is not None else range(1, PAGES + 1)):
         try:
             cards = _cards(session, page)
         except CollectorError:
@@ -58,6 +58,7 @@ def discover(session):
             break
         if not cards:
             break
+        page_dates = []
         for card in cards:
             a = card.select_one(".card-title a[href]")
             if not a:
@@ -70,6 +71,9 @@ def discover(session):
             cat_el = card.select_one(".card-category")
             teaser_el = card.select_one(".card-description")
             date_el = card.select_one(".card-date")
+            day = parse_date(date_el.get_text() if date_el else "")
+            if day:
+                page_dates.append(day)
             category = " ".join(cat_el.get_text(" ", strip=True).split()) if cat_el else ""
             teaser = " ".join(teaser_el.get_text(" ", strip=True).split()) if teaser_el else ""
             if not is_tso_rule(category, headline, teaser):
@@ -79,9 +83,9 @@ def discover(session):
                 title = title[:217].rsplit(" ", 1)[0] + "…"
             sid = f"gas-the-{m.group(1)}"
             _KEPT.add(sid)
-            found.setdefault(sid, Candidate(
-                sid, title, parse_date(date_el.get_text() if date_el else ""),
-                urljoin(BASE, a["href"])))
+            found.setdefault(sid, Candidate(sid, title, day, urljoin(BASE, a["href"])))
+        if stop_before and (not page_dates or min(page_dates) < stop_before):
+            break
     if not seen:
         raise UpstreamUnavailable("THE news page listed no articles (layout may have changed)")
     if not found:
@@ -99,3 +103,10 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"THE news item yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: /PgrID/2517/PageID/N (four cards a page, newest first) until
+    a page reaches before the window."""
+    _, found = discover(session, pages=range(1, 41), stop_before=start)
+    return f"{LISTING}/PgrID/2517/PageID/N", found

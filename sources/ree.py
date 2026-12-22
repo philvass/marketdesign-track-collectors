@@ -41,10 +41,8 @@ _DROP = re.compile(
     r"re(e)?stablecido el suministro|restablece el suministro", re.I)
 
 
-def discover(session):
-    r = get_with_retry(session, NEWS, timeout=45)
-    soup = BeautifulSoup(r.text, "html.parser")
-    found: dict[str, Candidate] = {}
+def _cards(soup):
+    """Every release card on a listing page as (title, date, link, path match), unfiltered."""
     for a in soup.select('a[href*="/nota-de-prensa"]'):
         m = _ITEM.search(a.get("href", ""))
         card = a.find_parent(class_="card")
@@ -52,13 +50,25 @@ def discover(session):
             continue
         head = card.select_one(".field--name-field-listing-title")
         title = " ".join(head.get_text(" ", strip=True).split()) if head else ""
-        if not title or _DROP.search(title):
-            continue
         when = card.select_one(".field--name-field-pub-date")
         d = _DATE.search(when.get_text(" ", strip=True)) if when else None
         pub = f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d else None
-        sid = f"ree-{m.group(1)}{m.group(2)}-{slugify(m.group(3))}"
-        found.setdefault(sid, Candidate(sid, title, pub, urljoin(BASE, a["href"])))
+        yield title, pub, urljoin(BASE, a["href"]), m
+
+
+def _sid(m) -> str:
+    return f"ree-{m.group(1)}{m.group(2)}-{slugify(m.group(3))}"
+
+
+def discover(session):
+    r = get_with_retry(session, NEWS, timeout=45)
+    soup = BeautifulSoup(r.text, "html.parser")
+    found: dict[str, Candidate] = {}
+    for title, pub, url, m in _cards(soup):
+        if not title or _DROP.search(title):
+            continue
+        sid = _sid(m)
+        found.setdefault(sid, Candidate(sid, title, pub, url))
         if len(found) >= MAX_ITEMS:
             break
     if not found:
@@ -76,3 +86,21 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Red Eléctrica release yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the press room with ?page=N, newest first, same title filter."""
+    found: dict[str, Candidate] = {}
+    for page in range(40):
+        r = get_with_retry(session, NEWS if page == 0 else f"{NEWS}?page={page}", timeout=45)
+        days = []
+        for title, pub, url, m in _cards(BeautifulSoup(r.text, "html.parser")):
+            if not pub:
+                continue
+            days.append(pub)
+            if not title or _DROP.search(title) or not (start <= pub <= end):
+                continue
+            found.setdefault(_sid(m), Candidate(_sid(m), title, pub, url))
+        if not days or min(days) < start:
+            break
+    return f"{NEWS}?page=N", list(found.values())

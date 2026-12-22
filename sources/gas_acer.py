@@ -25,8 +25,8 @@ DOCUMENT_TYPE = "REGULATOR"
 
 BASE = "https://www.acer.europa.eu"
 SEARCH = f"{BASE}/documents/search?f%5B0%5D=area%3A46"
-# The search shows its nine newest documents; its pager is script-driven and
-# "&page=n" returns the first page again, so only that page is read.
+# The search shows nine documents a page. Its pager is "&page=,N" ("&page=N"
+# returns the first page again); live runs read the first page only.
 PAGES = 1
 
 _DATE = re.compile(r"\b(\d{2})\.(\d{2})\.(20\d{2})\b")
@@ -38,11 +38,12 @@ def _source_id(url: str) -> str:
     return f"gas-acer-{slugify(re.sub(r'\.pdf$', '', name, flags=re.I), 70)}"
 
 
-def discover(session):
+def discover(session, pages=None, stop_before=None):
     found: dict[str, Candidate] = {}
-    for page in range(PAGES):
+    for page in (pages if pages is not None else range(PAGES)):
         try:
-            r = get_with_retry(session, f"{SEARCH}&page={page}", timeout=45)
+            r = get_with_retry(session, f"{SEARCH}&page={page}" if page == 0 else f"{SEARCH}&page=,{page}",
+                               timeout=45)
         except CollectorError:
             if page == 0:
                 raise
@@ -50,24 +51,29 @@ def discover(session):
         rows = BeautifulSoup(r.text, "html.parser").select("div.views-row div.document")
         if not rows:
             break
+        page_dates = []
         for row in rows:
             a = row.select_one("div.title a[href]")
             if not a:
                 continue
             title = " ".join(a.get_text(" ", strip=True).split())
+            date_el = row.select_one(".department_date .date")
+            m = _DATE.search(date_el.get_text() if date_el else "")
+            day = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
+            if day:
+                page_dates.append(day)
             if len(title) < 8 or is_noise(title):
                 continue
             url = urljoin(BASE, a["href"])
             kind_el = row.select_one(".department")
             kind = " ".join(kind_el.get_text(" ", strip=True).split()) if kind_el else ""
-            date_el = row.select_one(".department_date .date")
-            m = _DATE.search(date_el.get_text() if date_el else "")
-            day = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else None
             sid = _source_id(url)
             desc_el = row.select_one(".description")
             _DESCRIPTIONS[sid] = "\n".join(x for x in (
                 kind, " ".join(desc_el.get_text(" ", strip=True).split()) if desc_el else "") if x)
             found.setdefault(sid, Candidate(sid, title, day, url))
+        if stop_before and (not page_dates or min(page_dates) < stop_before):
+            break
     if not found:
         raise UpstreamUnavailable("ACER document search returned no gas documents (layout may have changed)")
     return SEARCH, list(found.values())
@@ -85,3 +91,10 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(body) < 200:
         raise CollectorError(f"Too little source text extracted from {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the gas-area search with its "&page=,N" pager (nine a page,
+    newest first) until a page reaches before the window."""
+    _, found = discover(session, pages=range(0, 25), stop_before=start)
+    return f"{SEARCH}&page=,N", found

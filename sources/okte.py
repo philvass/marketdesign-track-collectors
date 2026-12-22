@@ -91,3 +91,48 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         text = f"{candidate.title}\n\n{_LEADS.get(candidate.source_id, '')}\n\n{text}"
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the HTML list of the same notices, twenty a page, newest first.
+# It shows no numeric id: where the feed still carries a notice its guid is
+# used, so ids match the live collector; older notices get an id from the
+# dated slug of their address.
+LISTING = "https://www.okte.sk/sk/informacie/oznamy/"
+_NOTICE = re.compile(r"/oznamy/((\d{4}-\d{2}-\d{2})-[^/?#]+)/?$")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: walk ?page=N until a page ends before the window."""
+    guids: dict[str, str] = {}
+    try:
+        for item in ET.fromstring(get_with_retry(session, FEED, timeout=45).content).findall(".//item"):
+            m = _NOTICE.search((item.findtext("link") or "").strip())
+            guid = (item.findtext("guid") or "").strip()
+            if m and guid.isdigit():
+                guids[m.group(1)] = guid
+    except (CollectorError, ET.ParseError):
+        pass
+    found: dict[str, Candidate] = {}
+    for page in range(1, 40):
+        r = get_with_retry(session, f"{LISTING}?page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for art in soup.select("article.news-list-single"):
+            a, stamp, head = art.select_one("a[href]"), art.select_one("time[datetime]"), art.select_one("h2")
+            m = _NOTICE.search(a["href"]) if a else None
+            if not m or stamp is None or head is None:
+                continue
+            day = stamp["datetime"][:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            days.append(day)
+            title = " ".join(head.get_text(" ", strip=True).split())
+            if not title or _ROUTINE.search(title) or not (start <= day <= end):
+                continue
+            sid = f"okte-{guids.get(m.group(1)) or m.group(1)[:120]}"
+            lead = art.select_one("p")
+            _LEADS[sid] = lead.get_text(" ", strip=True) if lead else ""
+            found.setdefault(sid, Candidate(sid, title, day, urljoin(LISTING, a["href"])))
+        if not days or min(days) < start:
+            break
+    return f"{LISTING}?page=N", list(found.values())

@@ -59,6 +59,24 @@ def _wanted(title: str) -> bool:
     return not _OTHER_SECTOR.search(rest) or bool(_POWER.search(rest))
 
 
+def _card(card, a, head) -> Candidate | None:
+    href = unquote(a["href"])
+    title = " ".join(head.get_text(" ", strip=True).split())
+    media, page = _MEDIA.search(href), _PAGE.search(href)
+    if media:
+        sid = f"erse-{media.group(1).lower()}-{slugify(media.group(2), 50)}"
+    elif page:
+        sid = f"erse-{slugify(page.group(1))}"
+    else:
+        return None
+    if not title:
+        return None
+    when = card.select_one(".card-data")
+    d = _DATE.search(when.get_text(" ", strip=True)) if when else None
+    pub = f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d else None
+    return Candidate(sid, title, pub, urljoin(BASE, a["href"]))
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     errors = []
@@ -77,21 +95,10 @@ def discover(session):
             if a is None or head is None:
                 continue
             cards_seen += 1
-            href = unquote(a["href"])
-            title = " ".join(head.get_text(" ", strip=True).split())
-            media, page = _MEDIA.search(href), _PAGE.search(href)
-            if media:
-                sid = f"erse-{media.group(1).lower()}-{slugify(media.group(2), 50)}"
-            elif page:
-                sid = f"erse-{slugify(page.group(1))}"
-            else:
+            c = _card(card, a, head)
+            if c is None or not _wanted(c.title) or c.source_id in found:
                 continue
-            if not title or not _wanted(title) or sid in found:
-                continue
-            when = card.select_one(".card-data")
-            d = _DATE.search(when.get_text(" ", strip=True)) if when else None
-            pub = f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}" if d else None
-            found[sid] = Candidate(sid, title, pub, urljoin(BASE, a["href"]))
+            found[c.source_id] = c
             n += 1
             if n >= PER_LIST:
                 break
@@ -114,3 +121,26 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"ERSE page yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: both lists by year (?filtro=YYYY) and ?page=N, fifteen cards a
+    page, newest first; stop once a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for year in range(int(end[:4]), int(start[:4]) - 1, -1):
+        for _, url in LISTS:
+            for page in range(1, 30):
+                r = get_with_retry(session, f"{url}?filtro={year}&page={page}", timeout=45)
+                soup = BeautifulSoup(r.text, "html.parser")
+                days = []
+                for card in soup.select("div.card.listagem"):
+                    a, head = card.select_one("a[href]"), card.select_one(".card-title")
+                    c = _card(card, a, head) if a is not None and head is not None else None
+                    if c is None or not c.publication_date:
+                        continue
+                    days.append(c.publication_date)
+                    if start <= c.publication_date <= end and _wanted(c.title):
+                        found.setdefault(c.source_id, c)
+                if not days or min(days) < start:
+                    break
+    return " + ".join(f"{u}?filtro=YYYY&page=N" for _, u in LISTS), list(found.values())

@@ -95,3 +95,31 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"MASE article yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: both tables with ?delta=100&start=N (start is the page
+    number), newest first; stop once a page ends before the window."""
+    found: dict[str, Candidate] = {}
+    for url in LISTS:
+        for page in range(1, 15):
+            r = get_with_retry(session, f"{url}?delta=100&start={page}", timeout=60)
+            soup = BeautifulSoup(r.text, "html.parser")
+            days = []
+            for a in soup.select("td.views-field-title a[href]"):
+                m = _ITEM.search(a["href"])
+                title = " ".join(a.get_text(" ", strip=True).split())
+                row = a.find_parent("tr")
+                when = row.select_one("td.views-field-created") if row else None
+                d = _DATE.search(when.get_text(" ", strip=True)) if when else None
+                if not m or not title or not d:
+                    continue
+                pub = f"{d.group(3)}-{int(d.group(2)):02d}-{int(d.group(1)):02d}"
+                days.append(pub)
+                if _DROP.search(title) or not _ELECTRICITY.search(title) or not (start <= pub <= end):
+                    continue
+                sid = f"mase-{slugify(m.group(1))}"
+                found.setdefault(sid, Candidate(sid, title, pub, f"{BASE}/portale/-/{m.group(1)}"))
+            if not days or min(days) < start:
+                break
+    return " + ".join(f"{u}?delta=100&start=N" for u in LISTS), list(found.values())

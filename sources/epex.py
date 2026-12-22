@@ -34,11 +34,10 @@ def _waf_guard(r, url):
     return r
 
 
-def discover(session):
-    r = _waf_guard(get_with_retry(session, NEWSROOM, timeout=45), NEWSROOM)
-    soup = BeautifulSoup(r.text, "html.parser")
-
-    found: dict[str, Candidate] = {}
+def _items(html: str, found: dict) -> list[str]:
+    """Parse newsroom items into found; return every item's date (for paging)."""
+    soup = BeautifulSoup(html, "html.parser")
+    dates = []
     for item in soup.select("div.newsroom-item"):
         title_el = item.select_one("h3.newsroom-item-title")
         link = item.select_one('a[href^="/en/news/"]')
@@ -56,11 +55,19 @@ def discover(session):
                     date = datetime.strptime(m.group(0), "%Y-%m-%d").date().isoformat()
                 except ValueError:
                     pass
+        if date:
+            dates.append(date)
         url = urljoin(BASE, link["href"])
         slug = urlparse(url).path.strip("/").split("/")[-1]
         sid = f"epex-{slugify(slug)}"
         found.setdefault(sid, Candidate(sid, title, date, url))
+    return dates
 
+
+def discover(session):
+    r = _waf_guard(get_with_retry(session, NEWSROOM, timeout=45), NEWSROOM)
+    found: dict[str, Candidate] = {}
+    _items(r.text, found)
     if not found:
         raise CollectorError("EPEX discovery returned no candidates (possible WAF block)")
     return NEWSROOM, list(found.values())
@@ -88,3 +95,25 @@ def fetch_content(session, candidate: Candidate) -> str:
 def is_out_of_scope(candidate: Candidate) -> bool:
     t = candidate.title.lower()
     return any(x in t for x in ("appoint", "vacanc", "career", "media coverage"))
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the newsroom's "see more" pages (/newsroom-filter/0/0/<year>/<page>/0/en),
+    paced like the document fetches. The site's firewall answers a burst with an
+    empty 202; that stops the run (no retry around it), to be tried again later."""
+    found: dict[str, Candidate] = {}
+    r = _waf_guard(get_with_retry(session, NEWSROOM, timeout=45), NEWSROOM)
+    dates = _items(r.text, found)
+    for year in range(int(end[:4]), int(start[:4]) - 1, -1):
+        for page in range(1, 30):
+            if dates and min(dates) < start:
+                break
+            time.sleep(PACING_SECONDS)
+            url = f"{BASE}/newsroom-filter/0/0/{year}/{page}/0/en"
+            r = _waf_guard(get_with_retry(session, url, timeout=45,
+                                          headers={"Referer": NEWSROOM}), url)
+            got = _items(r.text, found)
+            if not got:
+                break
+            dates = got
+    return f"{BASE}/newsroom-filter (paced)", list(found.values())

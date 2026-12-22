@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from datetime import date, timedelta
 from email.utils import parsedate_to_datetime
 
 from bs4 import BeautifulSoup
@@ -57,8 +58,8 @@ _KINDS = {"1334",   # Pressmeddelande
           "2540"}   # Faktapromemoria
 
 
-def discover(session):
-    r = get_with_retry(session, FEED, timeout=60)
+def discover(session, feed=FEED, limit=MAX_ITEMS):
+    r = get_with_retry(session, feed, timeout=60)
     if not r.content.strip():
         raise UpstreamUnavailable("regeringen.se energy feed returned an empty response")
     try:
@@ -90,9 +91,11 @@ def discover(session):
         rows.append((day or "", Candidate(f"se_gov-{guid}", title, day, link)))
     # No electricity item among a hundred energy items is a quiet spell, not a fault.
     if not rows:
+        if feed != FEED:
+            return feed, []
         raise QuietRun("No electricity item in the regeringen.se energy feed this run")
     rows.sort(key=lambda row: row[0], reverse=True)
-    return FEED, [c for _, c in rows[:MAX_ITEMS]]
+    return feed, [c for _, c in rows[:limit]]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
@@ -111,6 +114,23 @@ def fetch_content(session, candidate: Candidate) -> str:
 
 # Small administration, one press channel: keep only titles that name a
 # market-design instrument. See sources/gov_common.py for the test and why.
-from sources.gov_common import market_design_only  # noqa: E402
+from sources.gov_common import is_market_design, market_design_only  # noqa: E402
 
+_discover_feed = discover
 discover = market_design_only(discover, INSTITUTION)
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same feed honours fromDate/toDate (the site's own filter
+    parameters); read a month at a time so no window nears the 100-item cap."""
+    found: dict[str, Candidate] = {}
+    day, last = date.fromisoformat(start), date.fromisoformat(end)
+    while day <= last:
+        nxt = (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+        to = min(nxt - timedelta(days=1), last)
+        _, batch = _discover_feed(session, feed=f"{FEED}&fromDate={day}&toDate={to}", limit=100000)
+        for c in batch:
+            if is_market_design(c.title):
+                found.setdefault(c.source_id, c)
+        day = nxt
+    return f"{FEED}&fromDate=..&toDate=.. (monthly)", list(found.values())

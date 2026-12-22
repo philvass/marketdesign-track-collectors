@@ -88,3 +88,27 @@ def fetch_content(session, candidate: Candidate) -> str:
         if doc:
             parts.append(f"--- Document ---\n{doc}")
     return "\n\n".join(parts)[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same listing with ?page=N (forty a page, newest first)."""
+    found: dict[str, Candidate] = {}
+    for page in range(0, 30):
+        r = get_with_retry(session, LISTING if page == 0 else f"{LISTING}?page={page}", timeout=45)
+        soup = BeautifulSoup(r.text, "html.parser")
+        days = []
+        for when in soup.select("time[datetime]"):
+            card = when.find_parent(class_="layout") or when.parent.parent.parent
+            a = card.select_one('a[href^="/documents-recents/"]') if card else None
+            day = when["datetime"][:10]
+            if not a or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            days.append(day)
+            title = " ".join(a.get_text(" ", strip=True).split())
+            if _SKIP.search(title) or not (start <= day <= end):
+                continue
+            sid = f"cwape-{slugify(a['href'].rstrip('/').split('/')[-1])}"
+            found.setdefault(sid, Candidate(sid, title, day, urljoin(BASE, a["href"])))
+        if not days or min(days) < start:
+            break
+    return f"{LISTING}?page=N", list(found.values())

@@ -49,7 +49,7 @@ _SKIP = re.compile(r"agrément|organigramme|désignation de membres|^vidéo|conf
 _META: dict[str, str] = {}
 
 
-def _documents(html: str) -> tuple[int, list[Candidate]]:
+def _documents(html: str, dates: list[str] | None = None) -> tuple[int, list[Candidate]]:
     soup = BeautifulSoup(html, "html.parser")
     out, cards = [], 0
     for card in soup.select("div.document"):
@@ -59,13 +59,15 @@ def _documents(html: str) -> tuple[int, list[Candidate]]:
             continue
         cards += 1
         title = " ".join(head.get_text(" ", strip=True).split())
+        flat = " ".join(card.get_text(" ", strip=True).split())
+        d = _PUBLISHED.search(flat) or _DOTTED.search(flat)
+        if d and dates is not None:
+            dates.append(f"{d.group(3)}-{d.group(2)}-{d.group(1)}")
         tags = {c[4:] for c in card.get("class", []) if c.startswith("tag-")}
         if not ("gas" in tags or _GAS.search(title)):
             continue
         if tags & _RETAIL_TAGS or _SKIP.search(title):
             continue
-        flat = " ".join(card.get_text(" ", strip=True).split())
-        d = _PUBLISHED.search(flat) or _DOTTED.search(flat)
         sid = f"gas-brugel-doc-{slugify(pdf['href'].rsplit('/', 1)[-1].rsplit('.', 1)[0], 70)}"
         desc = card.select_one(".document-description")
         _META[sid] = " ".join(desc.get_text(" ", strip=True).split()) if desc else ""
@@ -74,7 +76,7 @@ def _documents(html: str) -> tuple[int, list[Candidate]]:
     return cards, out
 
 
-def _news(html: str) -> tuple[int, list[Candidate]]:
+def _news(html: str, dates: list[str] | None = None) -> tuple[int, list[Candidate]]:
     soup = BeautifulSoup(html, "html.parser")
     out, cards = [], 0
     for head in soup.select('a.post-title[href^="/actualites/"]'):
@@ -83,10 +85,12 @@ def _news(html: str) -> tuple[int, list[Candidate]]:
             continue
         cards += 1
         title = " ".join(head.get_text(" ", strip=True).split())
-        if not title or not _GAS.search(title) or _SKIP.search(title):
-            continue
         box = head.find_parent(class_="article-details") or head.parent.parent
         d = _DOTTED.search(box.get_text(" ", strip=True)) if box else None
+        if d and dates is not None:
+            dates.append(f"{d.group(3)}-{d.group(2)}-{d.group(1)}")
+        if not title or not _GAS.search(title) or _SKIP.search(title):
+            continue
         out.append(Candidate(f"gas-brugel-news-{m.group(1)}", title[:300],
                              f"{d.group(3)}-{d.group(2)}-{d.group(1)}" if d else None,
                              urljoin(BASE, head["href"])))
@@ -128,3 +132,25 @@ def fetch_content(session, candidate: Candidate) -> str:
     if len(text) < 200:
         raise CollectorError(f"Brugel document yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: each list pages as <list>/page/N (newest first); a list is
+    walked until a page's oldest card is dated before the window."""
+    found: dict[str, Candidate] = {}
+    for parser, urls in ((_documents, DOCUMENT_LISTS), (_news, NEWS_LISTS)):
+        for url in urls:
+            for page in range(1, 25):
+                try:
+                    r = get_with_retry(session, url if page == 1 else f"{url}/page/{page}", timeout=60)
+                except CollectorError:
+                    if page == 1:
+                        raise
+                    break
+                dates: list[str] = []
+                cards, items = parser(r.text, dates)
+                for c in items:
+                    found.setdefault(c.source_id, c)
+                if not cards or not dates or min(dates) < start:
+                    break
+    return " + ".join(f"{u}/page/N" for u in DOCUMENT_LISTS + NEWS_LISTS) + " (gas tag)", list(found.values())

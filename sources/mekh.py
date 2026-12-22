@@ -53,6 +53,13 @@ def _plain(markup: str) -> str:
     return " ".join(BeautifulSoup(markup or "", "html.parser").get_text(" ", strip=True).split())
 
 
+def _keep(title: str, lead: str) -> bool:
+    both = f"{title} {lead}"
+    if _ROUTINE.search(title) or not _ELECTRICITY.search(both):
+        return False
+    return not (_OTHER.search(title) and not re.search(r"villamos|áram", both, re.I))
+
+
 def discover(session):
     r = get_with_retry(session, FEED, timeout=45)
     if not r.content.strip():
@@ -70,10 +77,7 @@ def discover(session):
         lead = _plain(item.findtext("description") or "")
         if not title or "mekh.hu/" not in link:
             continue
-        both = f"{title} {lead}"
-        if _ROUTINE.search(title) or not _ELECTRICITY.search(both):
-            continue
-        if _OTHER.search(title) and not re.search(r"villamos|áram", both, re.I):
+        if not _keep(title, lead):
             continue
         try:
             day = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
@@ -107,3 +111,34 @@ def fetch_content(session, candidate: Candidate) -> str:
         text += ("\n\nMegjegyzés: a hír teljes szövege a forrásoldalon olvasható; itt a cím és a bevezető áll. "
                  "(Note: only the title and lead were available; full text at the source URL.)")
     return text[:MAX_CONTENT_CHARS]
+
+
+# Backfill: the site's own section search on the same backend, limited to the
+# press section (Sajtó: news and releases, which is what the feed carries) and
+# to a date window (tol/ig), ten a page. Its slugs are the feed's link paths.
+SEARCH_SECTION = f"{API}/search-rovat/hu"
+PRESS_SECTION = "3b08ad9e-31e9-473e-aa31-a6af08784d2c"
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the press section between start and end, paged."""
+    found: dict[str, Candidate] = {}
+    page, pages = 0, 1
+    while page < min(pages, 50):
+        r = get_with_retry(session, SEARCH_SECTION, timeout=45, headers={"Accept": "application/json"},
+                           params={"rovat": PRESS_SECTION, "pageNumber": str(page), "tol": start, "ig": end})
+        data = r.json()
+        pages = int(data.get("totalPages") or 0)
+        for hit in data.get("data") or []:
+            slug, day = hit.get("slug"), (hit.get("publicationDate") or "")[:10]
+            title = " ".join((hit.get("title") or "").split())
+            lead = _plain(hit.get("lead") or "")
+            if not slug or not title or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                continue
+            if not (start <= day <= end) or not _keep(title, lead):
+                continue
+            sid = f"mekh-{slugify(slug, 140)}"
+            _LEADS[sid] = lead
+            found.setdefault(sid, Candidate(sid, title, day, f"https://mekh.hu/{slug}"))
+        page += 1
+    return f"{SEARCH_SECTION}?rovat=Sajtó&tol={start}&ig={end}", list(found.values())
