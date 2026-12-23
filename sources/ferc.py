@@ -123,3 +123,39 @@ def fetch_content(session, candidate: Candidate) -> str:
     if not candidate.publication_date:
         candidate.publication_date = _date(text[:3000])
     return text[:MAX_CONTENT_CHARS]
+
+
+FEDREG_ARCHIVE = ("https://www.federalregister.gov/api/v1/documents.json"
+                  "?conditions[agencies][]=federal-energy-regulatory-commission"
+                  "&conditions[type][]=RULE&conditions[type][]=PRORULE"
+                  "&conditions[publication_date][gte]={start}&conditions[publication_date][lte]={end}"
+                  "&order=oldest&per_page=100&page={page}"
+                  "&fields[]=title&fields[]=publication_date&fields[]=type"
+                  "&fields[]=html_url&fields[]=document_number")
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: FERC's final and proposed rules for the window, from the
+    Federal Register's open API, which filters by publication date.
+
+    The live run also reads ferc.gov's news listing, but that page is only
+    reachable rendered and shows the newest items, so the December 2026
+    backfill reached just its latest 30. The Federal Register carries every
+    FERC rule and NOPR, which are the decisions that change market rules;
+    news releases about orders in individual dockets are not recovered here
+    (PJM's are, through pjm-filings)."""
+    found: dict[str, Candidate] = {}
+    for page in range(1, 20):
+        r = get_with_retry(session, FEDREG_ARCHIVE.format(start=start, end=end, page=page), timeout=60)
+        data = r.json()
+        for item in data.get("results") or []:
+            title = " ".join(str(item.get("title") or "").split())
+            url = item.get("html_url")
+            if not title or not url:
+                continue
+            kind = "Final rule" if item.get("type") == "Rule" else "Proposed rule"
+            sid = f"ferc-fr-{slugify(item.get('document_number') or url.rstrip('/').split('/')[-1])}"
+            found.setdefault(sid, Candidate(sid, f"{kind}: {title}", item.get("publication_date"), url))
+        if page >= int(data.get("total_pages") or 1):
+            break
+    return "Federal Register API (FERC rules and proposed rules, by publication date)", list(found.values())
