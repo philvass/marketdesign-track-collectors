@@ -1,9 +1,17 @@
 name: TRACK 2026 backfill
 
 # Archive backfill (backfill.py): sources over a closed date window, oldest
-# first, each document flagged as archive. Started by hand only. Each source
-# runs in its own job, four at a time, so a long list neither hits the 5-hour
-# job limit nor waits on the slowest source.
+# first, each document flagged as archive. Started by hand only.
+#
+# grouping=monitor (default): one job per TRACK monitor (EU power, gas, US,
+# carbon...), reading all its sources and sending their documents in one date
+# order. In December 2026 one job per source, four at a time, let TSOs, NEMOs
+# and regulators that report the same story reach TRACK at the same moment;
+# none saw the others' entry and 140 duplicates had to be merged by hand. A
+# monitor's job stops cleanly at 280 minutes (the job limit is 300) and its
+# summary says from which date to run again; keep EU power windows to about a
+# month. grouping=source: the old one-job-per-source mode, for a single
+# source or for sources that cannot overlap.
 on:
   workflow_dispatch:
     inputs:
@@ -24,6 +32,11 @@ on:
       limit:
         description: "Most documents per source"
         default: "300"
+      grouping:
+        description: "monitor: one job per TRACK monitor, documents in date order (no duplicates); source: one job per source, in parallel"
+        type: choice
+        options: [monitor, source]
+        default: monitor
 
 concurrency:
   group: backfill-${{ inputs.from }}-${{ inputs.mode }}
@@ -33,11 +46,34 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      sources: ${{ steps.list.outputs.sources }}
+      groups: ${{ steps.list.outputs.groups }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
       - id: list
+        env:
+          SOURCES: ${{ inputs.sources }}
+          GROUPING: ${{ inputs.grouping }}
         run: |
-          python3 -c "import json,sys; print('sources=' + json.dumps(sys.argv[1].split()))" "${{ inputs.sources }}" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import importlib, json, os
+          keys = os.environ["SOURCES"].split()
+          if os.environ.get("GROUPING", "monitor") == "source":
+              groups = [{"name": k, "sources": k} for k in keys]
+          else:
+              by = {}
+              for k in keys:
+                  try:
+                      region = getattr(importlib.import_module("sources." + k.replace("-", "_")), "REGION", "EU")
+                  except Exception:
+                      region = "unknown-" + k      # reported by its own job
+                  by.setdefault(region, []).append(k)
+              groups = [{"name": r.lower(), "sources": " ".join(v)} for r, v in by.items()]
+          print("groups=" + json.dumps(groups))
+          PY
 
   backfill:
     needs: plan
@@ -47,7 +83,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        source: ${{ fromJSON(needs.plan.outputs.sources) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,12 +96,12 @@ jobs:
         run: |
           mkdir -p out
           FLAG=""; [ "${{ inputs.mode }}" = "submit" ] && FLAG="--submit"
-          python backfill.py --source "${{ matrix.source }}" --from "${{ inputs.from }}" --to "${{ inputs.to }}" \
-            --limit "${{ inputs.limit }}" $FLAG --json-out "out/${{ matrix.source }}.json"
+          python backfill.py --source ${{ matrix.group.sources }} --from "${{ inputs.from }}" --to "${{ inputs.to }}" \
+            --limit "${{ inputs.limit }}" --deadline-minutes 280 $FLAG --json-out "out/${{ matrix.group.name }}.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: backfill-${{ inputs.from }}-${{ matrix.source }}
+          name: backfill-${{ inputs.from }}-${{ matrix.group.name }}
           path: out/
 
   summary:
@@ -85,7 +121,11 @@ jobs:
           print("| source | in window | processed | dispositions |\n|---|---|---|---|")
           for f in sorted(glob.glob("out/*.json")):
               d = json.load(open(f))
-              print(f"| {d['source']} | {d.get('in_window')} | {d['processed']} | {json.dumps(d['dispositions'])} |")
+              for s in d.get("sources", [d]):
+                  note = s.get("discovery_error", "")[:80]
+                  print(f"| {s['source']} | {s.get('in_window')} | {s['processed']} | {json.dumps(s['dispositions'])} {note} |")
+              if d.get("stopped_at"):
+                  print(f"\n**{f}: stopped at the deadline; run again from {d['stopped_at']}.**\n")
           PY
       - uses: actions/upload-artifact@v4
         with:
