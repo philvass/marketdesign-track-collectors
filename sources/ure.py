@@ -53,6 +53,14 @@ PL_MONTHS = {"stycznia": 1, "lutego": 2, "marca": 3, "kwietnia": 4, "maja": 5,
 _DATE_PL = re.compile(r"(\d{1,2})\s+(" + "|".join(PL_MONTHS) + r")\s+(20\d{2})", re.I)
 
 
+def _last_date(text: str):
+    """The publication date URE appends to a headline is its LAST date: the
+    headline itself can name another ("... do 4 sierpnia 2036 r. 13 lipca
+    2026"), and taking the first one dated two 2026 notices in 2036 and 2027."""
+    found = list(_DATE_PL.finditer(text or ""))
+    return found[-1] if found else None
+
+
 def fetch_content(session, candidate: Candidate) -> str:
     r = get_with_retry(session, candidate.url, timeout=45)
     soup = BeautifulSoup(r.text, "html.parser")
@@ -64,7 +72,7 @@ def fetch_content(session, candidate: Candidate) -> str:
     if not candidate.publication_date:
         # URE writes dates in Polish words and appends them to the headline,
         # which is more reliable than the first numeric string in the body.
-        m = _DATE_PL.search(candidate.title) or _DATE_PL.search(text[:1500])
+        m = _last_date(candidate.title) or _DATE_PL.search(text[:1500])
         if m:
             try:
                 candidate.publication_date = datetime(
@@ -91,7 +99,7 @@ def _listing_rows(html: str):
         if not m or len(title) < 20:
             continue
         row = a.find_parent("li") or a.parent
-        d = _DATE_PL.search(title) or _DATE_PL.search(" ".join(row.get_text(" ", strip=True).split()))
+        d = _last_date(title) or _last_date(" ".join(row.get_text(" ", strip=True).split()))
         day = None
         if d:
             try:
