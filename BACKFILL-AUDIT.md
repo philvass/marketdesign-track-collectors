@@ -108,3 +108,7 @@ the edit; an older page that was only touched up keeps its own date.
 
 ## EPEX archive (22 Dec 2026)
 The "Load more" endpoint is `/en/newsroom-filter/<type>/<theme>/<year>/<page>/0/en`, called as XMLHttpRequest; it answers JSON `{"html", "hasNextPage"}`. The first reader parsed the JSON as HTML and stopped after the newsroom's 18 items. All of 2026 is two pages (36 items, 21 after the noise filter), so the archive costs EPEX two requests, 20 s apart. Theme filters exist (51 Public & Regulatory, 48 Projects & Launches) but are tagged too sparsely to rely on.
+
+## Duplicates and the monitor grouping (23 Dec 2026)
+
+One job per source, four in parallel, sent the same story from several publishers (Nordic TSOs, Core TSOs and NEMOs, CRE twice) at the same moment; none was matched to the others and 140 duplicate entries were merged by hand (track-api/repairs/2026-12-22-us-duplicates, 2026-12-23-duplicates). The workflow now runs one job per TRACK monitor with all its sources in one date order (`grouping: monitor`, the default). Each job stops cleanly at 280 minutes and says from which date to resume; keep EU power windows to about a month (~19 s per processed document).

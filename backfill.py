@@ -56,16 +56,30 @@ def in_window(d: str | None, start: str, end: str) -> bool:
     return bool(d) and start <= d[:10] <= end
 
 
+def discover_window(source, key: str, session, start: str, end: str, allow_live: bool):
+    archive = getattr(source, "discover_archive", None)
+    if archive:
+        return archive(session, start, end)
+    if allow_live or key in FULL_LISTING:
+        return source.discover(session)
+    raise core.CollectorError(f"{key} has no archive discovery: {ARCHIVE_SOURCES_NOTE}")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--source", required=True)
+    p.add_argument("--source", required=True, nargs="+",
+                   help="One or more source keys. Several are read together and their documents "
+                        "processed in one date order, so the same story reported by several "
+                        "publishers reaches TRACK one copy at a time and is matched, not duplicated.")
     p.add_argument("--from", dest="start", required=True, help="YYYY-MM-DD, inclusive")
     p.add_argument("--to", dest="end", required=True, help="YYYY-MM-DD, inclusive")
     p.add_argument("--submit", action="store_true", help="POST to TRACK (default: dry run)")
-    p.add_argument("--limit", type=int, default=300, help="Most documents to process")
+    p.add_argument("--limit", type=int, default=300, help="Most documents to process per source")
     p.add_argument("--allow-live-listing", action="store_true",
                    help="Use discover() filtered by date when the module has no discover_archive()")
     p.add_argument("--pause", type=float, default=2.0, help="Seconds between documents")
+    p.add_argument("--deadline-minutes", type=float, default=0,
+                   help="Stop cleanly after this many minutes (0 = no limit) and report where to resume")
     p.add_argument("--track-url", default=os.getenv("TRACK_INGEST_URL", core.DEFAULT_TRACK_URL))
     p.add_argument("--token", default=os.getenv("TRACK_INGEST_TOKEN"))
     p.add_argument("--json-out", help="Write the summary as JSON to this path")
@@ -78,51 +92,70 @@ def main(argv: list[str] | None = None) -> int:
     if args.submit and not args.token:
         p.error("--submit needs TRACK_INGEST_TOKEN")
 
-    key = args.source.replace("-", "_")
-    source = core.load_source(key)
+    t0 = time.monotonic()
     session = core.make_session()
+    per: dict[str, dict] = {}
+    queue = []                                     # (date, key, candidate)
+    for raw in args.source:
+        key = raw.replace("-", "_")
+        info = per[key] = {"source": key, "discovered": 0, "undated": 0, "in_window": 0,
+                           "outside_window": 0, "out_of_scope": 0, "results": [], "dispositions": {}}
+        try:
+            source = core.load_source(key)
+            info["institution"] = source.INSTITUTION
+            info["region"] = getattr(source, "REGION", "EU")
+            discovery_url, found = discover_window(source, key, session, args.start, args.end,
+                                                   args.allow_live_listing)
+        except Exception as exc:          # one unreachable publisher must not stop the others
+            info["discovery_error"] = str(exc)[:300]
+            print(f"{key}: discovery failed: {info['discovery_error']}", file=sys.stderr)
+            continue
+        info["discovery"] = discovery_url
+        info["discovered"] = len(found)
+        info["module"] = source
+        refined = getattr(source, "DATE_REFINED_ON_FETCH", False)
+        out_of_scope = getattr(source, "is_out_of_scope", lambda c: False)
+        seen, chosen = set(), []
+        for c in found:
+            if c.source_id in seen:
+                continue
+            seen.add(c.source_id)
+            # Scope before date: a source dated on fetch must not skip its filter.
+            if out_of_scope(c):
+                info["out_of_scope"] += 1
+                continue
+            if not c.publication_date:
+                if refined:
+                    chosen.append(c)       # dated on fetch, checked below
+                else:
+                    info["undated"] += 1
+                continue
+            if not in_window(c.publication_date, args.start, args.end):
+                info["outside_window"] += 1
+                continue
+            chosen.append(c)
+        chosen.sort(key=lambda c: (c.publication_date or "9999", c.source_id))
+        info["in_window"] = len(chosen)
+        queue += [(c.publication_date or "9999", key, c) for c in chosen[: max(1, args.limit)]]
 
-    archive = getattr(source, "discover_archive", None)
-    if archive:
-        discovery_url, found = archive(session, args.start, args.end)
-    elif args.allow_live_listing or key in FULL_LISTING:
-        discovery_url, found = source.discover(session)
-    else:
-        p.error(f"{key} has no archive discovery: {ARCHIVE_SOURCES_NOTE}")
+    # One date order across every source: the earliest report of a story creates
+    # its entry, and the later ones (another TSO, the regulator, the exchange)
+    # are matched to it instead of racing it.
+    queue.sort(key=lambda t: (t[0], t[1], t[2].source_id))
 
-    refined = getattr(source, "DATE_REFINED_ON_FETCH", False)
-    out_of_scope = getattr(source, "is_out_of_scope", lambda c: False)
-    seen, chosen, undated, outside, scoped = set(), [], 0, 0, 0
-    for c in found:
-        if c.source_id in seen:
-            continue
-        seen.add(c.source_id)
-        # Scope before date: a source dated on fetch must not skip its filter.
-        if out_of_scope(c):
-            scoped += 1
-            continue
-        if not c.publication_date:
-            if refined:
-                chosen.append(c)       # dated on fetch, checked below
-            else:
-                undated += 1
-            continue
-        if not in_window(c.publication_date, args.start, args.end):
-            outside += 1
-            continue
-        chosen.append(c)
-    chosen.sort(key=lambda c: (c.publication_date or "9999", c.source_id))  # oldest first
-    in_window_total = len(chosen)
-    chosen = chosen[: max(1, args.limit)]
-
-    results, failures = [], 0
-    for c in chosen:
+    failures, stopped_at, ai_fail = 0, None, False
+    for day, key, c in queue:
+        if args.deadline_minutes and (time.monotonic() - t0) / 60 > args.deadline_minutes:
+            stopped_at = day
+            break
+        info, source = per[key], per[key]["module"]
+        refined = getattr(source, "DATE_REFINED_ON_FETCH", False)
         item = {"candidate": asdict(c), "submitted": False}
         try:
             content = source.fetch_content(session, c)
             if refined and not in_window(c.publication_date, args.start, args.end):
                 item["skipped"] = f"outside window after fetch ({c.publication_date})"
-                results.append(item)
+                info["results"].append(item)
                 continue
             if len(content) < 200:
                 raise core.CollectorError("too little text extracted")
@@ -132,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise core.CollectorError("a security-check page was served")
         except Exception as exc:  # one bad document must not stop the run
             item["skipped"] = f"fetch_error: {str(exc)[:200]}"
-            results.append(item)
+            info["results"].append(item)
             continue
 
         payload = core.build_payload(source, c, content)
@@ -152,10 +185,11 @@ def main(argv: list[str] | None = None) -> int:
                 if ai_error:
                     item["ai_error"] = str(ai_error)[:200]
                     failures += 1
-                    results.append(item)
+                    info["results"].append(item)
                     if failures >= 2:
                         print("The worker's model calls are failing; stopping. "
                               "Documents marked ai_error can be promoted from the desk page of dropped documents.", file=sys.stderr)
+                        ai_fail = True
                         break
                     continue
                 ev = resp.get("event") or {}
@@ -166,39 +200,46 @@ def main(argv: list[str] | None = None) -> int:
                 item["submit_error"] = str(exc)[:300]
                 failures += 1
                 if failures >= 3:
-                    results.append(item)
+                    info["results"].append(item)
                     print("Three submissions failed in a row; stopping.", file=sys.stderr)
+                    ai_fail = True
                     break
             time.sleep(args.pause)
         else:
             time.sleep(min(args.pause, 1.0))
-        results.append(item)
+        info["results"].append(item)
 
-    dispositions: dict[str, int] = {}
-    for r in results:
-        k = r.get("disposition") or ("SKIPPED" if r.get("skipped") else
-                                     ("SUBMIT_ERROR" if r.get("submit_error") else "DRY_RUN_OK"))
-        dispositions[k] = dispositions.get(k, 0) + 1
-
-    summary = {
-        "source": key, "institution": source.INSTITUTION, "region": getattr(source, "REGION", "EU"),
-        "window": [args.start, args.end], "mode": "SUBMIT" if args.submit else "DRY_RUN",
-        "discovery": discovery_url, "discovered": len(found), "undated": undated,
-        "in_window": in_window_total, "outside_window": outside, "out_of_scope": scoped, "processed": len(results),
-        "dispositions": dispositions, "results": results,
-    }
+    summaries = []
+    for key, info in per.items():
+        info.pop("module", None)
+        disp: dict[str, int] = {}
+        for r in info["results"]:
+            k = r.get("disposition") or ("SKIPPED" if r.get("skipped") else
+                                         ("SUBMIT_ERROR" if r.get("submit_error") else "DRY_RUN_OK"))
+            disp[k] = disp.get(k, 0) + 1
+        info.update(window=[args.start, args.end], mode="SUBMIT" if args.submit else "DRY_RUN",
+                    processed=len(info["results"]), dispositions=disp)
+        summaries.append(info)
+        print(f"{key} | {info['mode']} | {args.start}..{args.end} | {info.get('discovery') or info.get('discovery_error')}")
+        print(f"discovered {info['discovered']} | in window {info['in_window']} | outside {info['outside_window']} "
+              f"| undated {info['undated']} | out of scope {info['out_of_scope']} | processed {info['processed']}")
+        for r in info["results"]:
+            c = r["candidate"]
+            tail = r.get("skipped") or r.get("submit_error") or r.get("disposition") or f"{r.get('content_chars')} chars"
+            print(f"  {c['publication_date']} | {c['title'][:90]} | {tail}")
+        print("dispositions:", json.dumps(disp))
+    if stopped_at:
+        print(f"STOPPED at the {args.deadline_minutes:.0f}-minute deadline before documents dated {stopped_at}: "
+              f"run again from {stopped_at} (done documents are skipped at no cost).")
     if args.json_out:
+        out = summaries[0] if len(summaries) == 1 else {"sources": summaries}
+        if stopped_at:
+            out = dict(out, stopped_at=stopped_at)
         with open(args.json_out, "w", encoding="utf-8") as f:
-            json.dump(summary, f, ensure_ascii=False, indent=2)
-
-    print(f"{key} | {summary['mode']} | {args.start}..{args.end} | {discovery_url}")
-    print(f"discovered {len(found)} | in window {in_window_total} (processing {len(chosen)}) | outside {outside} | undated {undated} | out of scope {scoped}")
-    for r in results:
-        c = r["candidate"]
-        tail = r.get("skipped") or r.get("submit_error") or r.get("disposition") or f"{r.get('content_chars')} chars"
-        print(f"  {c['publication_date']} | {c['title'][:90]} | {tail}")
-    print("dispositions:", json.dumps(dispositions))
-    return 0
+            json.dump(out, f, ensure_ascii=False, indent=2)
+    if any(i.get("discovery_error") for i in summaries) and len(summaries) == 1:
+        return 1
+    return 2 if ai_fail else 0
 
 
 if __name__ == "__main__":
