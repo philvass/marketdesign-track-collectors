@@ -7,6 +7,7 @@ server-rendered; mod pages carry the lifecycle phase.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 from bs4 import BeautifulSoup
@@ -69,6 +70,50 @@ def discover(session):
     return f"{BSC_API} (mods + consultations) + news", list(found.values())
 
 
+# fetch_content may move a modification page's date (see _refine_mod_date),
+# so the backfill and the live run re-check the window after fetching.
+DATE_REFINED_ON_FETCH = True
+
+# A modification page is dated by WordPress's "modified" time, which moves on
+# any edit, including ones that change nothing a reader would call news (a
+# template change, a corrected link). The 2026 backfill took four such pages in
+# as 2026 developments although their last real step was in 2020-2024 (audit of
+# 24 Dec 2026). The page text lists its own milestones with dates, so the
+# latest date in the text is the witness: when it is more than
+# STALE_MOD_DAYS before the modified time, the page is dated by it instead.
+STALE_MOD_DAYS = 45
+_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+_TEXT_DATE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(_MONTHS) + r")[a-z]*\.?,?\s+(20\d\d)\b", re.I)
+_NUM_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(20\d\d)\b")
+
+
+def _latest_text_date(text: str, not_after: str) -> str | None:
+    found = []
+    for m in _TEXT_DATE.finditer(text):
+        try:
+            found.append(datetime(int(m.group(3)), _MONTHS.index(m.group(2)[:3].lower()) + 1, int(m.group(1))).date().isoformat())
+        except ValueError:
+            pass
+    for m in _NUM_DATE.finditer(text):
+        try:
+            found.append(datetime(int(m.group(3)), int(m.group(2)), int(m.group(1))).date().isoformat())
+        except ValueError:
+            pass
+    past = [d for d in found if d <= not_after]     # planned future dates say nothing about staleness
+    return max(past) if past else None
+
+
+def _refine_mod_date(candidate: Candidate, text: str) -> None:
+    if not candidate.source_id.startswith("elexon-mod") or not candidate.publication_date:
+        return
+    latest = _latest_text_date(text, candidate.publication_date)
+    if not latest:
+        return
+    gap = (datetime.fromisoformat(candidate.publication_date) - datetime.fromisoformat(latest)).days
+    if gap > STALE_MOD_DAYS:
+        candidate.publication_date = latest
+
+
 def fetch_content(session, candidate: Candidate) -> str:
     r = get_with_retry(session, candidate.url, timeout=45)
     soup = BeautifulSoup(r.text, "html.parser")
@@ -78,7 +123,9 @@ def fetch_content(session, candidate: Candidate) -> str:
     phase_text = f"Current phase: {phase.get_text(' ', strip=True)}\n\n" if phase else ""
 
     body = soup.find("article") or soup.find("main") or soup
-    return (phase_text + html_to_text(body))[:MAX_CONTENT_CHARS]
+    text = html_to_text(body)
+    _refine_mod_date(candidate, text)
+    return (phase_text + text)[:MAX_CONTENT_CHARS]
 
 
 def is_out_of_scope(candidate: Candidate) -> bool:
