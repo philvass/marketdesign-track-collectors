@@ -166,6 +166,52 @@ def discover_archive(session, start: str, end: str):
 
 MIN_PDF_TEXT = 200
 
+# fetch_content may move a candidate's date (see _refine_date), so the
+# backfill and the live run re-check the window after fetching.
+DATE_REFINED_ON_FETCH = True
+
+# The sitemap's last-modified date says when NESO last touched a page on its
+# website, not when the document was published. A site reorganisation re-stamps
+# years of old documents, and the 2026 backfill took them in as 2026
+# developments: 27 entries rested on PDFs created in 2023-2025 (median gap
+# about 600 days; audit of 24 Dec 2026). The PDF's own creation date is the
+# better witness. It is used only when it is clearly older than the sitemap
+# date: a document is routinely finished some days or weeks before it is
+# published, and that small gap must not push a fresh document out of the
+# live window.
+STALE_PDF_DAYS = 45
+
+
+def _pdf_created(pdf_bytes: bytes) -> str | None:
+    try:
+        from pypdf import PdfReader
+        import io
+        meta = PdfReader(io.BytesIO(pdf_bytes)).metadata or {}
+        m = re.search(r"(20\d\d)(\d\d)(\d\d)", str(meta.get("/CreationDate") or ""))
+        if not m:
+            return None
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date().isoformat()
+    except Exception:
+        return None
+
+
+def _refine_date(candidate: Candidate, pdf_bytes: bytes) -> None:
+    """Replace a sitemap date with the PDF's creation date when the PDF is
+    more than STALE_PDF_DAYS older. A PDF with no creation date keeps the
+    sitemap date."""
+    created = _pdf_created(pdf_bytes)
+    if not created:
+        return
+    if not candidate.publication_date:
+        candidate.publication_date = created
+        return
+    try:
+        gap = (datetime.fromisoformat(candidate.publication_date) - datetime.fromisoformat(created)).days
+    except ValueError:
+        return
+    if gap > STALE_PDF_DAYS:
+        candidate.publication_date = created
+
 
 def _pdf_text_or_refuse(session, url: str, response) -> str:
     """Extract a PDF's text, re-downloading once before giving up.
@@ -214,6 +260,7 @@ def fetch_content(session, candidate: Candidate) -> str:
             m = re.search(r'filename="([^"]+)"', cd)
             if m:
                 candidate.title = m.group(1).rsplit(".", 1)[0]
+        _refine_date(candidate, r.content)
         return _pdf_text_or_refuse(session, candidate.url, r)
 
     soup = BeautifulSoup(r.text, "html.parser")
@@ -236,6 +283,7 @@ def fetch_content(session, candidate: Candidate) -> str:
             pr = get_with_retry(session, urljoin(BASE, doc_link["href"]), timeout=90)
             pdf_text = extract_pdf_text(pr.content)
             if pdf_text:
+                _refine_date(candidate, pr.content)
                 return (f"{candidate.title}\n\n" + pdf_text)[:MAX_CONTENT_CHARS]
         except CollectorError:
             pass
