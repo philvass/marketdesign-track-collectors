@@ -42,7 +42,7 @@ as a supporting signal: a weak word (stockage, raccordement, appel d'offres,
 tarifs ...) counts when the title also speaks of energy or when the text comes
 from the energy directorate (NOR ending in R under an ecology, energy or
 economy ministry code, _ENERGY_NOR). Individual measures and neighbouring
-subjects are dropped by _INDIVIDUAL and _OTHER_TOPIC: nominations, delegations of signature, authorisations to operate
+subjects are dropped by _INDIVIDUAL, _OFF_SCOPE and _OTHER_TOPIC: nominations, delegations of signature, authorisations to operate
 one plant, designations of tender winners, energy-savings certificates,
 building and vehicle rules, the safety of individual nuclear installations,
 the electricity and gas industries' labour statute, the energy voucher.
@@ -64,9 +64,14 @@ Left out, and why:
   - Reports to the President accompanying an ordonnance (RAPPORT): the
     ordonnance itself is kept.
   - Tables and formulas printed as images in the JORF are not in the XML text.
-  - The directory only goes back to the last "Freemium" global dump (a 1.6 GB
-    archive, 8 November 2026 when this was written), which is far too large
-    for a collector run. Older daily archives are not kept on the server.
+  - The live adapter never reads further back than LOOKBACK_DAYS.
+
+Archive (backfill.py, discover_archive): the directory only keeps the daily
+archives made since the last "Freemium" global dump (a 1.6 GB tar.gz of the
+whole base, made on 8 November 2026 when this was written). Days from the
+dump's day on are read from the small daily archives; earlier days from the
+dump, streamed in one pass from the connection without touching the disk
+(read_dump). The dump's name is read from the listing, never assumed.
 """
 from __future__ import annotations
 
@@ -77,10 +82,11 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 
+import requests
 from bs4 import BeautifulSoup
 
-from core import (QuietRun, Candidate, CollectorError, get_with_retry, html_to_text,
-                  MAX_CONTENT_CHARS)
+from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, get_with_retry,
+                  html_to_text, MAX_CONTENT_CHARS)
 
 INSTITUTION = "Journal officiel de la République française"
 DOCUMENT_TYPE = "GOVERNMENT"
@@ -95,6 +101,7 @@ PAUSE = 2.0
 
 _ARCHIVE = re.compile(
     r'href="(JORF_(\d{4})(\d{2})(\d{2})-\d{6}\.tar\.gz)">[^<]*</a>\s+\S+\s+\S+\s+([\d.]+)([KMG]?)')
+_DUMP = re.compile(r'href="(Freemium_jorf_global_(\d{4})(\d{2})(\d{2})-\d{6}\.tar\.gz)"')
 _NATURES = {"LOI", "LOI_ORGANIQUE", "ORDONNANCE", "DECRET", "ARRETE"}
 
 # Titles that are about the electricity market whoever signs them.
@@ -166,19 +173,31 @@ _OTHER_TOPIC = re.compile(
     r"véhicules?|voitures?|bornes? de recharge|infrastructures? de recharge|"
     r"bâtiments?|logements?|performance énergétique|audit énergétique|rénovation|"
     r"construction et de l.habitation|chèque énergie|précarité énergétique|"
-    r"zones? non interconnectées|Saint-Pierre-et-Miquelon|Wallis|Mayotte|"
-    r"îles? de (?:Sein|Molène|Ouessant|Chausey)|"
     r"équipements? électriques et électroniques|matériels? électriques|"
     r"installations électriques (?:des|visé|intérieures|ou dans)", re.I)
+# Off the subject whatever else the title says (checked on the whole of
+# January to November 2026): gas and fuel texts that share the vocabulary,
+# island systems, single projects, tax and planning measures.
+_OFF_SCOPE = re.compile(
+    r"zones? non interconnectées|Saint-Pierre-et-Miquelon|Wallis|Mayotte|en Corse\b|"
+    r"îles? de (?:Sein|Molène|Ouessant|Chausey)|"
+    r"biogaz|biométhane|produits pétroliers|stockage souterrain|dans les transports|"
+    r"communications? électroniques|crédit d.impôt|contribution tarifaire|"
+    r"budgets? carbone|sommet |mise en compatibilité|dispensant |pour le projet |"
+    r"autorisation d.exercer|agrément de la société|habilit(?:ant|ation) des agents|"
+    r"regroupement des concessions|mutation de la concession|"
+    r"cahier des charges de la concession|travaux d.électrification|"
+    r"économies d.énergie|parcs? de stationnement", re.I)
 _OUTRANKS = re.compile(
     r"conditions d.achat|complément de rémunération|obligation d.achat|appels? d.offres|"
     r"mécanisme de capacité|raccordement", re.I)
 
 _cache: dict[str, str] = {}
+last_archive_run: dict = {}       # figures of the last discover_archive(), for the operator
 
 
 def _wanted(title: str, nor: str) -> bool:
-    if _INDIVIDUAL.search(title):
+    if _INDIVIDUAL.search(title) or _OFF_SCOPE.search(title):
         return False
     subject = _BODY_NAMES.sub(" ", title)
     if _OTHER_TOPIC.search(subject) and not _OUTRANKS.search(subject):
@@ -189,7 +208,8 @@ def _wanted(title: str, nor: str) -> bool:
         _ENERGY_WORD.search(subject) or _ENERGY_NOR.match(nor or ""))
 
 
-def _archives(session) -> list[tuple[str, date]]:
+def _listing(session) -> tuple[list[tuple[str, date, float]], str]:
+    """Daily archives as (name, day, size in KB), newest first, and the page itself."""
     r = get_with_retry(session, LISTING, timeout=45)
     rows = []
     for name, y, m, d, size, unit in _ARCHIVE.findall(r.text):
@@ -201,8 +221,13 @@ def _archives(session) -> list[tuple[str, date]]:
         rows.append((name, day, kb))
     if not rows:
         raise CollectorError("DILA JORF directory lists no daily archive: listing changed")
+    return sorted(rows, reverse=True), r.text
+
+
+def _archives(session) -> list[tuple[str, date]]:
+    rows, _ = _listing(session)
     newest = max(day for _, day, _ in rows)
-    keep = [(name, day) for name, day, kb in sorted(rows, reverse=True)
+    keep = [(name, day) for name, day, kb in rows
             if (newest - day).days < LOOKBACK_DAYS and kb <= MAX_ARCHIVE_KB]
     return keep[:MAX_ARCHIVES]
 
@@ -223,58 +248,105 @@ def _first(root, tag: str) -> str:
 
 
 def read_archive(raw: bytes) -> list[dict]:
-    """Every text of one archive: metadata, front matter and ordered articles."""
-    texts: dict[str, dict] = {}
-    articles: dict[str, tuple[str, str, str]] = {}      # article id -> (cid, num, body)
-    by_text: dict[str, list[str]] = {}
-    structs: dict[str, list[tuple[str, str, str]]] = {}  # text or section id -> children
+    """Every text of one daily archive: metadata, front matter and ordered articles."""
     try:
         tar = tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz")
     except (tarfile.TarError, OSError, EOFError) as exc:
         raise CollectorError(f"DILA JORF archive is not a readable tar.gz: {exc}")
     with tar:
-        for member in tar:
-            if not member.isfile() or not member.name.endswith(".xml"):
+        return read_tar(tar)
+
+
+def read_tar(tar, accept=None, quick=None, stats: dict | None = None) -> list[dict]:
+    """Texts of an open archive, in one pass over its members.
+
+    `accept(published, nature, title, nor)` decides, on each file as it comes,
+    whether its text may be kept (title None: not known from this file); the
+    article and section files repeat the text's date, nature, NOR and full
+    title in CONTEXTE/TEXTE, so nothing has to wait for the text's own file and
+    nothing else is held in memory. `quick` is a bytes pattern a file must
+    contain to be parsed at all. Both are only used for the global dump.
+    """
+    texts: dict[str, dict] = {}
+    articles: dict[str, tuple[str, str, str]] = {}      # article id -> (cid, num, body)
+    by_text: dict[str, list[str]] = {}
+    structs: dict[str, list[tuple[str, str, str]]] = {}  # text or section id -> children
+    stats = stats if stats is not None else {}
+    for key in ("members", "parsed", "texts_in_window"):
+        stats.setdefault(key, 0)
+    while True:
+        member = tar.next()
+        if member is None:
+            break
+        # tarfile remembers every member it has passed: 7.2 million entries and
+        # 5 GB of memory on the global dump. Nothing here looks back.
+        tar.members = []
+        if not member.isfile() or not member.name.endswith(".xml"):
+            continue
+        stats["members"] += 1
+        name = member.name
+        kind = ("version" if "/texte/version/" in name else
+                "struct" if "/texte/struct/" in name else
+                "article" if "/article/" in name else
+                "section" if "/section_ta/" in name else None)
+        if not kind:
+            continue
+        data = tar.extractfile(member).read()
+        if quick and not quick.search(data):
+            continue
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            continue
+        stats["parsed"] += 1
+        ident = _first(root, "ID")
+        if kind == "version":
+            t = {
+                "id": ident,
+                "nature": _first(root, "NATURE"),
+                "nor": _first(root, "NOR"),
+                "published": _first(root, "DATE_PUBLI"),
+                "signed": _first(root, "DATE_TEXTE"),
+                "issue": _first(root, "ORIGINE_PUBLI"),
+                "title": _first(root, "TITREFULL") or _first(root, "TITRE"),
+                "ministry": _first(root, "MINISTERE"),
+            }
+            if accept:
+                if accept(t["published"], t["nature"], None, None):
+                    stats["texts_in_window"] += 1
+                    if t["published"] > stats.get("newest_text", ""):
+                        stats["newest_text"] = t["published"]
+                if not accept(t["published"], t["nature"], t["title"], t["nor"]):
+                    continue
+            t["notice"] = _text(root.find("NOTICE/CONTENU"))
+            t["visas"] = _text(root.find("VISAS/CONTENU"))
+            t["signatories"] = _text(root.find("SIGNATAIRES/CONTENU"))
+            texts[ident] = t
+            continue
+        if kind == "struct":
+            if accept and not accept(_first(root, "DATE_PUBLI"), _first(root, "NATURE"),
+                                     None, None):
                 continue
-            name = member.name
-            kind = ("version" if "/texte/version/" in name else
-                    "struct" if "/texte/struct/" in name else
-                    "article" if "/article/" in name else
-                    "section" if "/section_ta/" in name else None)
-            if not kind:
-                continue
-            try:
-                root = ET.fromstring(tar.extractfile(member).read())
-            except ET.ParseError:
-                continue
-            ident = _first(root, "ID")
-            if kind == "version":
-                texts[ident] = {
-                    "id": ident,
-                    "nature": _first(root, "NATURE"),
-                    "nor": _first(root, "NOR"),
-                    "published": _first(root, "DATE_PUBLI"),
-                    "signed": _first(root, "DATE_TEXTE"),
-                    "issue": _first(root, "ORIGINE_PUBLI"),
-                    "title": _first(root, "TITREFULL") or _first(root, "TITRE"),
-                    "ministry": _first(root, "MINISTERE"),
-                    "notice": _text(root.find("NOTICE/CONTENU")),
-                    "visas": _text(root.find("VISAS/CONTENU")),
-                    "signatories": _text(root.find("SIGNATAIRES/CONTENU")),
-                }
-            elif kind == "article":
-                ctx = root.find("CONTEXTE/TEXTE")
-                cid = ctx.get("cid", "") if ctx is not None else ""
+        else:
+            ctx = root.find("CONTEXTE/TEXTE")
+            cid = ctx.get("cid", "") if ctx is not None else ""
+            if accept:
+                heading = ctx.find("TITRE_TXT") if ctx is not None else None
+                full = " ".join("".join(heading.itertext()).split()) if heading is not None else ""
+                if ctx is None or not accept(ctx.get("date_publi", ""), ctx.get("nature", ""),
+                                             full, ctx.get("nor", "")):
+                    continue
+            if kind == "article":
                 articles[ident] = (cid, _first(root, "NUM"),
                                    _text(root.find("BLOC_TEXTUEL/CONTENU")))
                 by_text.setdefault(cid, []).append(ident)
-            else:
-                holder = root.find("STRUCT" if kind == "struct" else "STRUCTURE_TA")
-                structs[ident] = [
-                    ("art" if child.tag == "LIEN_ART" else "sec", child.get("id", ""),
-                     " ".join((child.text or "").split()))
-                    for child in (holder if holder is not None else [])
-                    if child.tag in ("LIEN_ART", "LIEN_SECTION_TA")]
+                continue
+        holder = root.find("STRUCT" if kind == "struct" else "STRUCTURE_TA")
+        structs[ident] = [
+            ("art" if child.tag == "LIEN_ART" else "sec", child.get("id", ""),
+             " ".join((child.text or "").split()))
+            for child in (holder if holder is not None else [])
+            if child.tag in ("LIEN_ART", "LIEN_SECTION_TA")]
 
     def body(ident: str, out: list[str], used: set[str], depth: int = 0) -> None:
         for what, child, heading in structs.get(ident, []):
@@ -371,6 +443,106 @@ def discover(session):
     ordered = sorted(found.values(), key=lambda c: (c.publication_date, c.source_id),
                      reverse=True)
     return LISTING, ordered
+
+
+def _dump(listing_html: str) -> tuple[str, date] | None:
+    """Newest global dump in the directory: (file name, the day it was made)."""
+    found = sorted(_DUMP.findall(listing_html), reverse=True)
+    if not found:
+        return None
+    name, y, m, d = found[0]
+    return name, date(int(y), int(m), int(d))
+
+
+def read_dump(session, name: str, start: str, end: str, stats: dict | None = None) -> list[dict]:
+    """Kept texts of the window from the global dump, streamed in one pass.
+
+    The dump is one tar.gz of the whole base (1.6 GB, every text since 1990 and
+    a selection before). It is read as a stream straight from the connection:
+    never written to disk, never held whole; only the kept texts stay in
+    memory. Files of other years are thrown away on a byte test before any
+    XML is parsed.
+    """
+    years = sorted({start[:4], end[:4]} | {str(y) for y in range(int(start[:4]), int(end[:4]) + 1)})
+    quick = re.compile(("(?:date_publi=\"|<DATE_PUBLI>)(?:" + "|".join(years) + ")-").encode())
+
+    def accept(published, nature, title, nor):
+        if not (start <= (published or "")[:10] <= end) or nature not in _NATURES:
+            return False
+        return title is None or _wanted(_title(title), nor or "")
+
+    stats = stats if stats is not None else {}
+    began = time.monotonic()
+    try:
+        r = session.get(LISTING + name, stream=True, timeout=(30, 180))
+        r.raise_for_status()
+    except requests.RequestException as exc:
+        raise UpstreamUnavailable(f"DILA JORF global dump not reachable: {exc}")
+    try:
+        with r, tarfile.open(fileobj=r.raw, mode="r|gz") as tar:
+            texts = read_tar(tar, accept=accept, quick=quick, stats=stats)
+    except (requests.RequestException, OSError, EOFError, tarfile.TarError) as exc:
+        # A broken stream cannot be resumed part-way through a gzip: start again.
+        raise UpstreamUnavailable(
+            f"DILA JORF global dump broke off after {stats.get('members', 0)} files: {exc}")
+    stats["seconds"] = round(time.monotonic() - began, 1)
+    return texts
+
+
+def discover_archive(session, start: str, end: str):
+    """Texts published from `start` to `end` (ISO dates, inclusive), for the backfill.
+
+    The directory holds the daily archives made since the last global dump and
+    the dump itself. Days from the dump's day on are read from the small daily
+    archives, as the live adapter does but without its eight-day limit; days
+    before it are read from the dump (read_dump). Same filter, same source_id.
+    The dump's name is taken from the listing: DILA replaces it about twice a
+    year and clears the daily archives when it does.
+    """
+    rows, html = _listing(session)
+    dump = _dump(html)
+    first_daily = min(day for _, day, _ in rows)
+    split = dump[1] if dump else first_daily
+    lo, hi = date.fromisoformat(start), date.fromisoformat(end)
+    texts: list[dict] = []
+    stats: dict = {}
+    if lo < split:
+        if not dump:
+            raise CollectorError(
+                f"DILA JORF directory starts on {first_daily} and lists no global dump: "
+                f"nothing to read before that day")
+        texts.extend(read_dump(session, dump[0], start, end, stats))
+    seen = stats.get("texts_in_window", 0)
+    if hi >= split:
+        # An issue is in an archive made that day (or, when late, the next); the
+        # dump's own day has no small archive, so its evening one is read too.
+        wanted = [name for name, day, kb in rows
+                  if max(lo, split) <= day <= hi + timedelta(days=1)
+                  and (kb <= MAX_ARCHIVE_KB or day == split)]
+        for name in sorted(wanted):
+            time.sleep(PAUSE)
+            try:
+                r = get_with_retry(session, LISTING + name, timeout=120)
+            except CollectorError:
+                continue
+            for t in read_archive(r.content):
+                if (not start <= t["published"][:10] <= end or t["nature"] not in _NATURES
+                        or not t["id"].startswith("JORFTEXT")):
+                    continue
+                seen += 1
+                if _wanted(_title(t["title"]), t["nor"]):
+                    texts.append(t)
+    found: dict[str, Candidate] = {}
+    for t in texts:
+        sid = f"fr_jorf-{t['id']}"
+        title = _title(t["title"])
+        if sid in found or not title or not t["id"].startswith("JORFTEXT"):
+            continue
+        _cache[sid] = _compose(t)
+        found[sid] = Candidate(sid, title, t["published"][:10], PUBLIC + t["id"])
+    last_archive_run.clear()
+    last_archive_run.update(stats, laws_decrees_arretes_in_window=seen, kept=len(found))
+    return LISTING, sorted(found.values(), key=lambda c: (c.publication_date, c.source_id))
 
 
 def fetch_content(session, candidate: Candidate) -> str:
