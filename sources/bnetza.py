@@ -1,9 +1,21 @@
 """BNetzA (Bundesnetzagentur) — German NRA.
 
 Discovery: Beschlusskammer 6 (electricity market/balancing) and BK8 listing
-pages plus electricity press releases. All server-rendered Government Site
+pages, the news table of the Große Beschlusskammer Energie (GBK), and
+electricity press releases. All server-rendered Government Site
 Builder pages; dates DD.MM.YYYY; decisions are PDFs behind
 ``__blob=publicationFile`` links on case basepages.
+
+The GBK (added 25 Dec 2026) is the chamber that since 2025 sets the general
+methods: the electricity network-charge system (AgNes), storage network
+charges, the regulatory framework. Its AgNes decision of 22 Dec 2026 reached
+the monitor only through a press release. Its news table gives one dated row
+per step (opening, consultation, draft, decision), so each row is a document:
+the row's own text plus the paper it links. Hydrogen rows fall to
+is_out_of_scope; revenue-regulation rows are left to the relevance gate.
+
+Not read: BK4 (its news page is revenue regulation: productivity factors,
+offshore levy cost audits) and BK7/BK9 (gas, read by `gas_bnetza`).
 """
 from __future__ import annotations
 
@@ -24,6 +36,14 @@ LISTINGS = [
     "DE/Beschlusskammern/BK06/BK6_11_LV/BK6_LV.html",
     "DE/Beschlusskammern/BK08/BK8_01_Aktuell/BK8_Aktuell.html",
 ]
+GBK_NEWS = "DE/Beschlusskammern/GBK/GBK_Aktuell/start.html"
+GBK_CASE_RE = re.compile(r"GBK-\d{2}-\d{2}-\d#\d")
+GBK_MAX_ROWS = 12                # newest first; the table goes back to 2024
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["januar", "februar", "märz", "april", "mai", "juni", "juli", "august",
+     "september", "oktober", "november", "dezember"])}
+LONG_DATE_RE = re.compile(r"(\d{1,2})\.\s*([A-Za-zäÄ]+)\s+(20\d{2})")
+_GBK_ROW_TEXT: dict[str, str] = {}
 PRESS = "DE/Allgemeines/Presse/Pressemitteilungen/start.html"
 CASE_RE = re.compile(r"(BK\d{1,2}-\d{2}-\d{3,4}[A-Za-z]?)", re.I)
 DATE_RE = re.compile(r"(\d{2})\.(\d{2})\.(20\d{2})")
@@ -101,6 +121,54 @@ def _press_rows(html: str) -> list[Candidate]:
     return out
 
 
+def _gbk_date(text: str) -> str | None:
+    d = _parse_date(text)
+    if d:
+        return d
+    m = LONG_DATE_RE.search(text or "")
+    month = _MONTHS.get(m.group(2).lower()) if m else None
+    if not month:
+        return None
+    try:
+        return datetime(int(m.group(3)), month, int(m.group(1))).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _gbk_rows(html: str) -> list[Candidate]:
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[Candidate] = []
+    for row in soup.select("#content table tr"):
+        cells = row.find_all("td")
+        if len(cells) < 2:
+            continue
+        date = _gbk_date(cells[0].get_text(" ", strip=True))
+        links = cells[1].select("a[href]")
+        if not date or not links:
+            continue
+        clean = lambda t: " ".join(t.replace("\xad", "").split())
+        head = clean(" ".join(b.get_text(" ", strip=True) for b in cells[1].find_all("strong")))
+        text = clean(cells[1].get_text(" ", strip=True))
+        if not head:
+            head = text[:160]
+        # "Festlegung der Großen Beschlusskammer Energie" alone names nothing:
+        # the linked paper's title says which one.
+        named = clean(re.sub(r"\(Öffnet[^)]*\)", "", links[0].get("title") or ""))
+        if named and named.lower() not in head.lower() and len(head) < 70:
+            head = f"{head}: {named}"
+        # The paper itself (under 1_GZ) rather than the standing procedure page,
+        # which several rows share.
+        doc = next((a for a in links if "/1_GZ/" in a["href"] or "/Downloads/" in a["href"]), links[0])
+        case = GBK_CASE_RE.search(text)
+        key = slugify(case.group(0).replace("#", "x") if case else head)[:40]
+        sid = f"bnetza-gbk-{date}-{key}"
+        _GBK_ROW_TEXT[sid] = f"{cells[0].get_text(' ', strip=True)}\n{text}"
+        out.append(Candidate(sid, head[:300], date, _abs_url(doc["href"])))
+        if len(out) >= GBK_MAX_ROWS:
+            break
+    return out
+
+
 def _all_press_dates(html: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     out = []
@@ -124,6 +192,13 @@ def discover(session):
         for c in _rows_from_listing(r.text, r.url):
             found.setdefault(c.source_id, c)
 
+    try:
+        r = get_with_retry(session, urljoin(BASE, GBK_NEWS))
+        for c in _gbk_rows(r.text):
+            found.setdefault(c.source_id, c)
+    except CollectorError:
+        pass
+
     # Electricity press releases (sector label in second cell).
     try:
         r = get_with_retry(session, urljoin(BASE, PRESS))
@@ -138,18 +213,31 @@ def discover(session):
 
 
 def fetch_content(session, candidate: Candidate) -> str:
+    row = _GBK_ROW_TEXT.get(candidate.source_id)
+    if row:
+        # A GBK row: its date and title come from the table and are kept; the
+        # linked page is evidence added below the row's own statement.
+        try:
+            body = _page_text(session, candidate, keep_meta=True)
+        except CollectorError:
+            body = ""
+        return (row + "\n\n" + body).strip()[:MAX_CONTENT_CHARS]
+    return _page_text(session, candidate)
+
+
+def _page_text(session, candidate: Candidate, keep_meta: bool = False) -> str:
     r = get_with_retry(session, candidate.url, timeout=45)
     ctype = (r.headers.get("content-type") or "").lower()
     if "pdf" in ctype or candidate.url.lower().endswith(".pdf"):
         return extract_pdf_text(r.content).replace("\xad", "")
 
     soup = BeautifulSoup(r.text, "html.parser")
-    h1 = soup.find("h1")
+    h1 = None if keep_meta else soup.find("h1")
     if h1:
         title = " ".join(h1.get_text(" ", strip=True).replace("\xad", "").split())
         if len(title) > 8:
             candidate.title = title
-    if not candidate.publication_date:
+    if not candidate.publication_date and not keep_meta:
         candidate.publication_date = _parse_date(soup.get_text(" ", strip=True)[:3000])
 
     content_div = soup.select_one("#content") or soup

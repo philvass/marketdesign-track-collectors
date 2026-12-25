@@ -84,6 +84,12 @@ Each adapter's own docstring records the route it reads and what it leaves out.
 | `fingrid` | Fingrid | TSO | Fingrid — the Finnish transmission system operator. |
 | `forsyningstilsynet` | Forsyningstilsynet | REGULATOR | Forsyningstilsynet — the Danish Utility Regulator. |
 | `fr-gov` | French Ministry for Energy (DGEC) | GOVERNMENT | French energy ministry (DGEC) — public consultations on draft regulations. |
+| `amprion` | Amprion | TSO | Amprion's own site (the joint TSO platforms are `german-tsos`): the press page, title-filtered, and the "Stellungnahmen und Positionspapiere" table on /Politik/ (summary plus PDF). |
+| `fiftyhertz` | 50Hertz | TSO | 50Hertz's own news module through the `/xspProxy/` address its robots.txt leaves open; attachments under `/cdn/` are disallowed and not read. Quiet on most runs. |
+| `transnetbw` | TransnetBW | TSO | TransnetBW newsroom: the JSON file the newsroom page itself loads, title-filtered; text from the article page. |
+| `de-law` | German federal legislation (Bundestag, Bundesrat, Bundesgesetzblatt) | GOVERNMENT | The Bundestag's DIP API with its published public key (valid to end of May 2027; set `DIP_API_KEY` when it changes): energy laws and ordinances, one document per dated main step, from bill to promulgation. |
+| `fr-jorf` | Journal officiel de la République française | GOVERNMENT | Signed French laws, ordonnances, decrees and arrêtés on electricity, from DILA's open-data daily archives (Licence Ouverte); links to Légifrance, which is never fetched. |
+| `enedis` | Enedis | TSO | Enedis (French DSO; there is no DSO type): the reference-documents listing (DTR, connection procedures, contract models), press on rules only, and the local-flexibility tender page. robots.txt Crawl-delay 30 is observed, so a run takes minutes. |
 | `henex` | HEnEx (Hellenic Energy Exchange) | MARKET_OPERATOR | HEnEx — the Hellenic Energy Exchange (EnEx Group), operator of the Greek day-ahead, intraday and energy derivatives markets, with its clearing house EnExClear. |
 | `hera` | HERA (Croatia) | REGULATOR | HERA — the Croatian Energy Regulatory Agency. |
 | `hops` | HOPS | TSO | HOPS — the Croatian transmission system operator. |
@@ -138,10 +144,13 @@ Not collected, and why:
 
 - **Browser challenge or CAPTCHA on every request** (not worked around): Norwegian
   Ministry of Energy (regjeringen.no), Energiavirasto and the Finnish ministry,
-  the German ministry (BMWE), FPS Economy (BE), VERT and the Lithuanian ministry,
+  FPS Economy (BE), VERT and the Lithuanian ministry,
   the Romanian ministry, IBEX.
 - **robots.txt disallows all agents**: ČEPS, MAVIR, the Czech ministry (mpo.gov.cz),
   internetconsultatie.nl.
+- **German ministry (BMWE)**: its robots.txt names ClaudeBot and GPTBot with `Disallow: /`
+  (read 25 Dec 2026), so it is not read. German law-making is followed from the
+  cabinet bill onwards through `de-law`; ministry drafts (Referentenentwürfe) are not covered.
 - **robots.txt names AI crawlers as unwelcome** (adapters written, deliberately not
   registered, since documents are passed to a language model): `cera` (CY),
   `litgrid` (LT), `ie_gov` (gov.ie). Register them only on a decision that this
