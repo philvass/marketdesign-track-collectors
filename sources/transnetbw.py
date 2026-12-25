@@ -96,7 +96,8 @@ def _keep(title: str, types: list[str]) -> bool:
     return bool(_WEAK.search(title)) or bool(_OPINION_TYPES.intersection(types))
 
 
-def discover(session):
+def _newsroom(session, start: str, end: str | None) -> tuple[int, list[Candidate]]:
+    """Filter-passing items dated from `start` (to `end`, when given), and how many were read."""
     r = get_with_retry(session, API, timeout=60)
     try:
         items = r.json()
@@ -106,33 +107,48 @@ def discover(session):
             isinstance(i, dict) and i.get("url") and i.get("title") for i in items[:5]):
         raise CollectorError(f"TransnetBW newsroom file has changed shape: {API}")
 
-    oldest = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
     found: dict[str, Candidate] = {}
-    recent = 0
+    read = 0
     for item in items:
         day = str(item.get("date") or "")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
             day = ""
-        if day and day < oldest:
+        if end is None:
+            if day and day < start:        # live: an undated item is still offered
+                continue
+        elif not (day and start <= day <= end):
             continue
         url = str(item.get("url") or "")
         slug = url.rstrip("/").rsplit("/", 1)[-1].lower()
-        title = " ".join(str(item.get("title") or "").replace("­", "").split())
+        title = " ".join(str(item.get("title") or "").replace("\u00ad", "").split())
         if not slug or not title or "/newsroom/" not in url:
             continue
-        recent += 1
+        read += 1
         types = [str(t) for t in (item.get("type") or [])]
         if not _keep(title, types):
             continue
         sid = f"transnetbw-{slug[:110]}"
         found.setdefault(sid, Candidate(sid, title, day or None, url))
+    return read, list(found.values())
+
+
+def discover(session):
+    oldest = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
+    recent, found = _newsroom(session, oldest, None)
     if not recent:
         raise CollectorError("TransnetBW newsroom file lists no item of the last "
                              f"{WINDOW_DAYS} days: {API}")
     if not found:
         raise QuietRun(f"No market-design title among {recent} TransnetBW newsroom items",
                        seen=recent)
-    return NEWSROOM, list(found.values())
+    return NEWSROOM, found
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same file holds the whole newsroom since 2009, so the
+    window is cut from it directly. Same filter and source_ids as discover()."""
+    _, found = _newsroom(session, start, end)
+    return NEWSROOM, found
 
 
 def fetch_content(session, candidate: Candidate) -> str:

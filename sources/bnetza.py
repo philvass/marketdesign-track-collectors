@@ -135,7 +135,7 @@ def _gbk_date(text: str) -> str | None:
         return None
 
 
-def _gbk_rows(html: str) -> list[Candidate]:
+def _gbk_rows(html: str, limit: int = GBK_MAX_ROWS) -> list[Candidate]:
     soup = BeautifulSoup(html, "html.parser")
     out: list[Candidate] = []
     for row in soup.select("#content table tr"):
@@ -164,7 +164,7 @@ def _gbk_rows(html: str) -> list[Candidate]:
         sid = f"bnetza-gbk-{date}-{key}"
         _GBK_ROW_TEXT[sid] = f"{cells[0].get_text(' ', strip=True)}\n{text}"
         out.append(Candidate(sid, head[:300], date, _abs_url(doc["href"])))
-        if len(out) >= GBK_MAX_ROWS:
+        if len(out) >= limit:
             break
     return out
 
@@ -273,6 +273,9 @@ def discover_archive(session, start: str, end: str):
         for c in _rows_from_listing(r.text, r.url):
             if "erhebungsb" not in c.title.lower():
                 found.setdefault(c.source_id, c)
+    r = get_with_retry(session, urljoin(BASE, GBK_NEWS))
+    for c in _gbk_rows(r.text, limit=200):
+        found.setdefault(c.source_id, c)
     for page in range(1, 30):
         r = get_with_retry(session, urljoin(BASE, PRESS) + f"?gtp=859560_list%253D{page}")
         dates = _all_press_dates(r.text)

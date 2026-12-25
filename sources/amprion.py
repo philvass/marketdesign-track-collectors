@@ -158,13 +158,12 @@ def _press(session) -> tuple[int, list[Candidate]]:
     return len(entries), out
 
 
-def _positions(session) -> tuple[int, list[Candidate]]:
+def _positions(session, oldest: str) -> tuple[int, list[Candidate]]:
     r = get_with_retry(session, POSITIONS, timeout=60)
     soup = BeautifulSoup(r.content, "html.parser")
     rows = soup.select("tr[data-date]")
     if not rows:
         raise CollectorError("Amprion statements table not found on /Politik/: markup changed")
-    oldest = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
     out: list[Candidate] = []
     for row in rows:
         link = row.select_one('a[href$=".pdf"], a[href$=".PDF"]')
@@ -183,11 +182,11 @@ def _positions(session) -> tuple[int, list[Candidate]]:
     return len(rows), out
 
 
-def discover(session):
+def _both(session, oldest: str) -> tuple[int, list[Candidate]]:
     seen = 0
     found: dict[str, Candidate] = {}
     errors: list[CollectorError] = []
-    for n, listing in enumerate((_press, _positions)):
+    for n, listing in enumerate((_press, lambda s: _positions(s, oldest))):
         if n:
             time.sleep(PAUSE)
         try:
@@ -200,10 +199,27 @@ def discover(session):
             found.setdefault(c.source_id, c)
     if len(errors) == 2 or (errors and not found):
         raise errors[0]
+    return seen, list(found.values())
+
+
+def discover(session):
+    seen, found = _both(session, (date.today() - timedelta(days=WINDOW_DAYS)).isoformat())
     if not found:
         raise QuietRun(f"No market-design title among {seen} Amprion releases and statements",
                        seen=seen)
-    return PRESS, list(found.values())
+    return PRESS, found
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the two listings already hold the past. The press page carries
+    every release of the current calendar year (earlier years sit in
+    /Presse/Pressearchiv/, which is not read, so a window that starts before
+    1 January of the running year gets no press releases for that part); the
+    /Politik/ table goes back to 2019 and is cut by `start` instead of the
+    400-day limit. Same filter and source_ids as discover()."""
+    _, found = _both(session, start)
+    return PRESS, [c for c in found
+                   if c.publication_date and start <= c.publication_date <= end]
 
 
 def fetch_content(session, candidate: Candidate) -> str:
