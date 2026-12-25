@@ -112,17 +112,29 @@ def _consultations(session) -> list[Candidate]:
     return out
 
 
+_DROPPED = re.compile(
+    r"Connection aborted|RemoteDisconnected|Connection reset|timed out|Max retries|"
+    r"Name or service not known|\b50[234]\b", re.I)
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
-    errors = []
+    errors, down = [], []
     for name, route in (("Aktuality", _news), ("konzultácie", _consultations)):
         try:
             for c in route(session):
                 found.setdefault(c.source_id, c)
         except CollectorError as exc:
             errors.append(f"{name}: {exc}")
+            # The server closing the connection is the publisher's outage, not
+            # a change in the page: on 25 Dec 2026 it failed two runs that way.
+            down.append(getattr(exc, "upstream_unavailable", False)
+                        or bool(_DROPPED.search(str(exc))))
     if errors and not found:
-        raise CollectorError("ÚRSO yielded nothing. " + " | ".join(errors)[:300])
+        message = "ÚRSO yielded nothing. " + " | ".join(errors)[:300]
+        if down and all(down):
+            raise UpstreamUnavailable(message)
+        raise CollectorError(message)
     if not found:
         raise QuietRun("No electricity item among the latest ÚRSO news and no open consultation")
     return f"{NEWS} + {CONSULTATIONS}", list(found.values())

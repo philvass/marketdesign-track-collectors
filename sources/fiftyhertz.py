@@ -69,6 +69,8 @@ NEWS_PAGE = "https://www.50hertz.com/de/Medien/"
 PERMITTED_HUB = "https://www.50hertz.com/xspProxy/"   # the one API path robots.txt leaves open
 PAGE_SIZE = 40          # about three months of items; the answer is ~20 kB per item
 PAUSE = 2.0
+ARCHIVE_PAGE_SIZE = 50
+ARCHIVE_MAX_PAGES = 12  # about four years; a longer window needs a deliberate change
 MODULE_RE = re.compile(r"moduleContext_\d+\s*=\s*(\{.*?\});", re.S)
 
 # Subjects that are market design whatever else the title says.
@@ -119,7 +121,8 @@ def _text(fragment: str) -> str:
     return html_to_text(BeautifulSoup(html_mod.unescape(fragment or ""), "html.parser"))
 
 
-def discover(session):
+def _open_hub(session) -> dict:
+    """Read the news page and open the anonymous session the module's API needs."""
     r = get_with_retry(session, NEWS_PAGE, timeout=45)
     context = None
     for m in MODULE_RE.finditer(r.text):
@@ -144,10 +147,13 @@ def discover(session):
         raise UpstreamUnavailable(f"50Hertz news login refused: HTTP {login.status_code}")
     if not login.ok:
         raise CollectorError(f"50Hertz news login failed: HTTP {login.status_code}")
+    return context
 
+
+def _page(session, context: dict, page: int, size: int) -> list[dict]:
     time.sleep(PAUSE)
-    resp = session.post(urljoin(hub, "newsItems/Get"), json={
-        "contains": "", "page": 1, "pageSize": PAGE_SIZE, "descending": True,
+    resp = session.post(urljoin(str(context["hubApiUrl"]), "newsItems/Get"), json={
+        "contains": "", "page": page, "pageSize": size, "descending": True,
         "type": 0, "clientId": context.get("clientId"),
         "includeDefaultCategory": False, "languageTag": "de-DE",
         "showPublished": True, "showUnpublished": False,
@@ -157,14 +163,18 @@ def discover(session):
     if not resp.ok:
         raise CollectorError(f"50Hertz news list failed: HTTP {resp.status_code}")
     try:
-        items = ((resp.json() or {}).get("data") or {}).get("items") or []
+        return ((resp.json() or {}).get("data") or {}).get("items") or []
     except ValueError:
         raise UpstreamUnavailable("50Hertz news list is not JSON")
-    if not items:
-        raise CollectorError("50Hertz news list is empty: request shape changed")
 
+
+def _item_date(item: dict) -> str | None:
+    return _iso_date(item.get("publishStartDate")) or _iso_date(item.get("dateCreated"))
+
+
+def _candidates(context: dict, items: list[dict]) -> tuple[int, list[Candidate]]:
     details = str(context.get("detailsPageUrl") or "https://www.50hertz.com/de/News/Details")
-    found: dict[str, Candidate] = {}
+    out: list[Candidate] = []
     seen = 0
     for item in items:
         first = (item.get("newsContentList") or [{}])[0] or {}
@@ -179,15 +189,46 @@ def discover(session):
         sid = f"fiftyhertz-{news_id}"
         _BODIES[sid] = "\n\n".join(
             p for p in (_text(first.get("summary")), _text(first.get("content"))) if p)
-        found.setdefault(sid, Candidate(
-            sid, title,
-            _iso_date(item.get("publishStartDate")) or _iso_date(item.get("dateCreated")),
-            f"{details.rstrip('/')}/{news_id}"))
+        out.append(Candidate(sid, title, _item_date(item), f"{details.rstrip('/')}/{news_id}"))
+    return seen, out
+
+
+def discover(session):
+    context = _open_hub(session)
+    items = _page(session, context, 1, PAGE_SIZE)
+    if not items:
+        raise CollectorError("50Hertz news list is empty: request shape changed")
+    seen, found = _candidates(context, items)
     if not seen:
         raise CollectorError("50Hertz news items carry no title: response shape changed")
     if not found:
         raise QuietRun(f"No market-design title among the {seen} newest 50Hertz news items",
                        seen=seen)
+    return NEWS_PAGE, found
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill: the same newsItems/Get call, newest first, page after page
+    (50 items, about 1 MB each) until a whole page is older than `start`.
+    A year is about 130 items, so 2026 takes three pages. The list is ordered
+    by creation while the date used is the publication start where one is
+    set, so the stop looks at the whole page, not at one item. Same filter
+    and source_ids as discover(); the texts are kept for fetch_content."""
+    context = _open_hub(session)
+    found: dict[str, Candidate] = {}
+    for page in range(1, ARCHIVE_MAX_PAGES + 1):
+        items = _page(session, context, page, ARCHIVE_PAGE_SIZE)
+        if not items:
+            if page == 1:
+                raise CollectorError("50Hertz news list is empty: request shape changed")
+            break
+        _, kept = _candidates(context, items)
+        for c in kept:
+            if c.publication_date and start <= c.publication_date <= end:
+                found.setdefault(c.source_id, c)
+        dates = [d for d in map(_item_date, items) if d]
+        if (dates and max(dates) < start) or len(items) < ARCHIVE_PAGE_SIZE:
+            break
     return NEWS_PAGE, list(found.values())
 
 

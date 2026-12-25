@@ -37,6 +37,15 @@ Three routes, in this order.
    is the date of the version, not a page-modified stamp. The media id is
    reused when a note is revised, so the source id is the media id plus that
    date: a new version is a new document, an unchanged note is not re-reported.
+   Checked on four more notes on 26 December 2026: three equal the date
+   d'application of the newest version line exactly, one is four days after it
+   (listed 03/11/2026, applicable 30/10/2026). The PDFs print no separate
+   publication date. So: the version's date as Enedis enters it by hand, equal
+   to or a few days after the date d'application.
+   One exception is corrected here. A superseded version that Enedis keeps
+   online ("... - Version applicable du 11/03/2026 au 02/09/2026") is listed
+   under the day it was superseded; it is dated by the first date in its
+   title instead, the day that version began to apply.
 
 2. Press room, https://www.enedis.fr/presse — five items per page with the
    time of publication. Kept only when the title announces a rule or a
@@ -107,6 +116,7 @@ FLEX = f"{BASE}/co-construction-flexibilite-locale"
 CRAWL_DELAY = 31.0               # robots.txt: Crawl-delay 30
 MAX_ITEMS = 6                    # documents fetched per run, each 31 s apart
 MAX_PAGES = 2                    # per listing; the second only for a batch day
+ARCHIVE_MAX_PAGES = 60           # per listing in discover_archive(): about 300 items
 FLEX_ROWS = 2                    # newest tender rows read on the flexibility page
 
 # robots.txt wildcard bans, applied to path and query of every address requested.
@@ -147,6 +157,9 @@ _PRESS_DROP = re.compile(
     r"baromètre|oiseaux|biodiversité|panorama|Tour de France|olympi|open data|"
     r"flottes?|km parcourus|bornes? de recharge|recharge électrique|rapport annuel", re.I)
 
+# A superseded version kept online: "... - Version applicable du 11/03/2026 au 02/09/2026".
+# The listing dates it by the day it was superseded; its own date is the first one.
+_SUPERSEDED = re.compile(r"version applicable du (\d{2})/(\d{2})/(\d{4}) au", re.I)
 _FLEX_DOC = re.compile(r"^(?:\d{4}-\d{2}-\d{2}\s+)?règles\b", re.I)
 _FLEX_RESULTS = re.compile(r"^résultats\b", re.I)
 _FLEX_SPEC = (re.compile(r"règlement de consultation", re.I),
@@ -160,6 +173,7 @@ _MONTHS = {m: n for n, m in enumerate(
 
 _last_request = 0.0
 _notes: dict[str, str] = {}      # source_id -> text the listing printed about the item
+_pages: dict[str, str] = {}      # listing address -> HTML, so one process pages once
 
 
 def _allowed(url: str) -> bool:
@@ -183,6 +197,12 @@ def _get(session, url: str, timeout: int = 60):
         _last_request = time.monotonic()
 
 
+def _page(session, url: str) -> str:
+    if url not in _pages:
+        _pages[url] = _get(session, url).text
+    return _pages[url]
+
+
 def _clean(text: str) -> str:
     return " ".join(text.split())
 
@@ -196,26 +216,31 @@ def _fresh(iso: str | None) -> bool:
         return True
 
 
-def _listing(session, base: str, kind: str):
+def _listing(session, base: str, kind: str, start: str | None = None):
     """Yield (href, title, iso_date, type, stamp_text, summary) for one listing.
 
-    Reads page 0, and page 1 only when everything on page 0 is still fresh.
+    Live (start is None): page 0, and page 1 only when everything on page 0 is
+    still fresh. Archive (start given): page after page, newest first, until a
+    whole page is dated before `start`; a page that fails stops the run, since
+    a silently shortened archive would look complete.
     """
-    for page in range(MAX_PAGES):
+    archive = start is not None
+    for page in range(ARCHIVE_MAX_PAGES if archive else MAX_PAGES):
         url = base if not page else f"{base}?page={page}"
         try:
-            r = _get(session, url)
+            html = _page(session, url)
         except CollectorError:
-            if not page:
+            if not page or archive:
                 raise
             return
-        soup = BeautifulSoup(r.text, "html.parser")
+        soup = BeautifulSoup(html, "html.parser")
         items = soup.select("li.press-page__item")
         if not items:
             if not page:
                 raise CollectorError(f"Enedis {kind} listing shows no items: markup changed")
-            return
+            return               # past the last page
         all_fresh = True
+        dates: list[str] = []
         for li in items:
             a = li.select_one(".press-page__field-document-link-title a[href]")
             when = li.select_one(".press-page__field-created time[datetime]")
@@ -225,6 +250,8 @@ def _listing(session, base: str, kind: str):
             if iso and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso):
                 iso = None
             all_fresh = all_fresh and bool(iso) and _fresh(iso)
+            if iso:
+                dates.append(iso)
             node = li.select_one(".press-page__field-field-type")
             stamp = li.select_one(".press-page__field-created")
             chapo = li.select_one(".press-page__field-field-chapo")
@@ -232,19 +259,28 @@ def _listing(session, base: str, kind: str):
                    _clean(node.get_text(" ", strip=True)) if node else "",
                    _clean(stamp.get_text(" ", strip=True)) if stamp else "",
                    chapo.get_text("\n", strip=True) if chapo else "")
-        if not all_fresh:
+        if archive:
+            if dates and max(dates) < start:
+                return
+        elif not all_fresh:
             return
+    if archive:
+        raise CollectorError(
+            f"Enedis {kind} listing did not reach {start} within {ARCHIVE_MAX_PAGES} pages")
 
 
-def _documents(session):
+def _documents(session, start: str | None = None):
     kept, seen = [], 0
-    for href, title, iso, dtype, stamp, chapo in _listing(session, DOCUMENTS, "documents"):
+    for href, title, iso, dtype, stamp, chapo in _listing(session, DOCUMENTS, "documents", start):
         m = _MEDIA.search(href)
         if not m or not title:
             continue
         seen += 1
         if _DOC_DROP.search(title) or not _DOC_KEEP.search(title):
             continue
+        old = _SUPERSEDED.search(title)
+        if old:
+            iso = f"{old.group(3)}-{old.group(2)}-{old.group(1)}"
         ref = _REF.search(stamp)
         sid = f"enedis-doc-{m.group(1)}-{iso.replace('-', '') if iso else 'nodate'}"
         _notes[sid] = "\n".join(x for x in (dtype, stamp, chapo) if x)
@@ -255,9 +291,9 @@ def _documents(session):
     return kept, seen
 
 
-def _press(session):
+def _press(session, start: str | None = None):
     kept, seen = [], 0
-    for href, title, iso, dtype, stamp, chapo in _listing(session, PRESS, "press"):
+    for href, title, iso, dtype, stamp, chapo in _listing(session, PRESS, "press", start):
         url = urljoin(BASE, href)
         if not href.startswith("/presse/") or not title:
             continue
@@ -270,15 +306,14 @@ def _press(session):
     return kept, seen
 
 
-def _flex(session):
-    r = _get(session, FLEX)
-    soup = BeautifulSoup(r.text, "html.parser")
+def _flex(session, rows_read: int | None = FLEX_ROWS):
+    soup = BeautifulSoup(_page(session, FLEX), "html.parser")
     main = soup.select_one("main") or soup
     kept: list[Candidate] = []
     rows = [tr for tr in main.select("table tr") if _TENDER.search(tr.get_text(" ", strip=True)[:120])]
     if not rows:
         raise CollectorError("Enedis flexibility page shows no tender rows: markup changed")
-    for tr in rows[:FLEX_ROWS]:
+    for tr in rows[:rows_read]:
         text = _clean(tr.get_text(" ", strip=True))
         head = tr.find("strong")
         label = _clean(head.get_text(" ", strip=True)) if head else text[:80]
@@ -338,6 +373,27 @@ def discover(session):
             f"{seen} newest reference documents and press items ({len(found)} passed the title filter)",
             seen=seen)
     return DOCUMENTS, fresh[:MAX_ITEMS]
+
+
+def discover_archive(session, start: str, end: str):
+    """Backfill discovery for a closed window: same filters and source ids as
+    discover(), no age cut, dated items only.
+
+    Pages /documents and /presse (31 s apart) until a whole page is dated
+    before `start`, and adds the tender-launch rows of the flexibility page
+    whose launch date falls in the window. Two limits of the source: the
+    documents listing shows only the current version of each note, so a version
+    superseded later is no longer there; and the undated results and rules
+    documents of the flexibility page cannot be placed in a window.
+    """
+    found: dict[str, Candidate] = {}
+    docs, _ = _documents(session, start)
+    press, _ = _press(session, start)
+    tenders = [c for c in _flex(session, None) if c.source_id.startswith("enedis-flex-ao-")]
+    for c in docs + press + tenders:
+        if c.publication_date and start <= c.publication_date <= end:
+            found.setdefault(c.source_id, c)
+    return DOCUMENTS, sorted(found.values(), key=lambda c: (c.publication_date, c.source_id))
 
 
 def fetch_content(session, candidate: Candidate) -> str:
