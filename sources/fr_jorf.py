@@ -187,7 +187,10 @@ _OFF_SCOPE = re.compile(
     r"autorisation d.exercer|agrément de la société|habilit(?:ant|ation) des agents|"
     r"regroupement des concessions|mutation de la concession|"
     r"cahier des charges de la concession|travaux d.électrification|"
-    r"économies d.énergie|parcs? de stationnement", re.I)
+    r"économies d.énergie|parcs? de stationnement|"
+    # the regulated return on named plants in island and isolated systems
+    # (27 Dec 2026: three solar plants in the interior of French Guiana)
+    r"taux de rémunération du capital immobilisé", re.I)
 _OUTRANKS = re.compile(
     r"conditions d.achat|complément de rémunération|obligation d.achat|appels? d.offres|"
     r"mécanisme de capacité|raccordement", re.I)
