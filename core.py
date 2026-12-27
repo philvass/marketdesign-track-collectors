@@ -180,6 +180,58 @@ def challenge_reason(response: requests.Response) -> str:
             f"(HTTP {response.status_code}, {len(response.text)}B)")
 
 
+_CHAIN_BUNDLES: dict[str, str] = {}
+
+
+def completed_ca_bundle(host: str, session: requests.Session | None = None) -> str:
+    """A CA bundle that lets `host` verify when its server sends only its own
+    certificate and leaves out the intermediate one.
+
+    Browsers and curl fetch the missing intermediate from the address the
+    certificate itself names (Authority Information Access); Python does not,
+    and fails with "unable to get local issuer certificate". This does that one
+    fetch and returns the path of a bundle made of the usual trusted roots plus
+    that intermediate, to pass as `verify=`.
+
+    Verification is not weakened: the intermediate is only an extra link, and
+    the chain must still end at a root already trusted. A forged intermediate
+    chains to nothing and the request fails as before. Never replace this with
+    `verify=False`.
+    """
+    if host in _CHAIN_BUNDLES:
+        return _CHAIN_BUNDLES[host]
+    import ssl
+    import tempfile
+    import certifi
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+    try:
+        leaf = x509.load_pem_x509_certificate(
+            ssl.get_server_certificate((host, 443), timeout=30).encode())
+        aia = leaf.extensions.get_extension_for_oid(
+            ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+        urls = [d.access_location.value for d in aia
+                if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS]
+        if not urls:
+            raise ValueError("the certificate names no issuer address")
+        raw = (session or requests).get(urls[0], timeout=30).content
+        inter = (x509.load_der_x509_certificate(raw) if raw[:1] == b"\x30"
+                 else x509.load_pem_x509_certificate(raw))
+        if inter.subject != leaf.issuer:
+            raise ValueError("the certificate fetched is not the issuer of the site's certificate")
+        from cryptography.hazmat.primitives.serialization import Encoding
+        pem = inter.public_bytes(Encoding.PEM).decode()
+    except Exception as exc:                      # any failure: the source is unreachable, not broken
+        raise UpstreamUnavailable(f"could not complete the certificate chain of {host}: {exc}")
+    with open(certifi.where(), encoding="utf-8") as f:
+        roots = f.read()
+    out = tempfile.NamedTemporaryFile("w", suffix=f"-{host}.pem", delete=False, encoding="utf-8")
+    out.write(roots + "\n" + pem)
+    out.close()
+    _CHAIN_BUNDLES[host] = out.name
+    return out.name
+
+
 def get_with_retry(session: requests.Session, url: str, timeout: int = 30,
                    attempts: int = 3, **kwargs) -> requests.Response:
     last: Exception | None = None

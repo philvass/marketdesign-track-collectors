@@ -19,6 +19,9 @@ ANRE also regulates gas and heat. Posts filed only under gas or heat are
 dropped, as are examination notices for electricians and installers, weekly
 settlement figures and the withdrawal of individual licences.
 
+The server leaves the intermediate certificate out of its TLS chain; see HOST
+below for how that is handled without switching verification off.
+
 Not read: the order and decision search on spv.anre.ro, an application rather
 than a list.
 """
@@ -31,6 +34,7 @@ from email.utils import parsedate_to_datetime
 from bs4 import BeautifulSoup
 
 from core import (QuietRun, Candidate, CollectorError, UpstreamUnavailable, get_with_retry,
+                  completed_ca_bundle,
                   html_to_text, MAX_CONTENT_CHARS)
 
 INSTITUTION = "ANRE (Romania)"
@@ -38,13 +42,21 @@ DOCUMENT_TYPE = "REGULATOR"
 
 FEEDS = ("https://anre.ro/category/documente-de-discutie/energie-electrica/feed/",
          "https://anre.ro/category/comunicari-publice/feed/")
+# anre.ro sends its own certificate without the intermediate one (certSIGN Web
+# CA G2), so every run from the day this adapter was added until 27 Dec 2026
+# failed verification and was reported as "unreachable": 128 runs, no document.
+# The chain is completed from the address the certificate names; verification
+# stays on. See core.completed_ca_bundle.
+HOST = "anre.ro"
 MAX_ITEMS = 20
 _NS = {"content": "http://purl.org/rss/1.0/modules/content/"}
 
 _OTHER_CATEGORY = {"gaze naturale", "energie termica", "instalatori", "electricieni"}
 _DROP = re.compile(
     r"examen|sesiune\w* (?:toamna|primavara|primăvara)|instalator|electrician|sume decontate|"
-    r"retrage licen|gaze naturale|energi\w+ termic", re.I)
+    r"retrage licen|gaze naturale|energi\w+ termic|"
+    # the regulator's own purchases and housekeeping, seen in the 2026 archive
+    r"subscrip[tț]ii|firewal|medicina muncii|buletin informativ|achizi[tț]i\w+ (?:public|direct)", re.I)
 
 _BODY: dict[str, str] = {}
 
@@ -61,39 +73,48 @@ def _text(html: str) -> str:
     return text
 
 
+def _read_feed(session, url, found) -> tuple[int, str | None]:
+    """Add the feed page's kept items to `found`; return (items seen, oldest date seen)."""
+    r = get_with_retry(session, url, timeout=45, verify=completed_ca_bundle(HOST, session))
+    root = ET.fromstring(r.content)
+    seen, oldest = 0, None
+    for item in root.findall(".//item"):
+        seen += 1
+        try:
+            when = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
+        except (TypeError, ValueError):
+            when = None
+        if when and (oldest is None or when < oldest):
+            oldest = when
+        title = " ".join((item.findtext("title") or "").split())
+        link = (item.findtext("link") or "").strip()
+        post = re.search(r"[?&]p=(\d+)", item.findtext("guid") or "")
+        if not title or not link or not post:
+            continue
+        cats = {(c.text or "").strip().lower() for c in item.findall("category")}
+        if cats & _OTHER_CATEGORY and "energie electrica" not in cats:
+            continue
+        if _DROP.search(title) and "energie electrica" not in cats:
+            continue
+        sid = f"anre-{post.group(1)}"
+        if sid in found:
+            continue
+        _BODY[sid] = _text(item.findtext("content:encoded", default="", namespaces=_NS)
+                           or item.findtext("description") or "")
+        found[sid] = Candidate(sid, title, when, link)
+    return seen, oldest
+
+
 def discover(session):
     found: dict[str, Candidate] = {}
     errors = []
     seen_items = 0
     for feed in FEEDS:
         try:
-            r = get_with_retry(session, feed, timeout=45)
-            root = ET.fromstring(r.content)
+            seen_items += _read_feed(session, feed, found)[0]
         except (CollectorError, ET.ParseError) as exc:
             errors.append(f"{feed}: {exc}")
             continue
-        for item in root.findall(".//item"):
-            seen_items += 1
-            title = " ".join((item.findtext("title") or "").split())
-            link = (item.findtext("link") or "").strip()
-            post = re.search(r"[?&]p=(\d+)", item.findtext("guid") or "")
-            if not title or not link or not post:
-                continue
-            cats = {(c.text or "").strip().lower() for c in item.findall("category")}
-            if cats & _OTHER_CATEGORY and "energie electrica" not in cats:
-                continue
-            if _DROP.search(title) and "energie electrica" not in cats:
-                continue
-            try:
-                when = parsedate_to_datetime(item.findtext("pubDate") or "").date().isoformat()
-            except (TypeError, ValueError):
-                when = None
-            sid = f"anre-{post.group(1)}"
-            if sid in found:
-                continue
-            _BODY[sid] = _text(item.findtext("content:encoded", default="", namespaces=_NS)
-                               or item.findtext("description") or "")
-            found[sid] = Candidate(sid, title, when, link)
     if not seen_items:
         if errors and all("GET failed" in e for e in errors):
             raise UpstreamUnavailable("ANRE feeds unreachable: " + " | ".join(errors)[:300])
@@ -110,10 +131,38 @@ def fetch_content(session, candidate: Candidate) -> str:
     text = f"{candidate.title}\n\n{body}"
     if len(body) < 100:
         # A post that is only a title and an attachment: read the page itself.
-        r = get_with_retry(session, candidate.url, timeout=45)
+        r = get_with_retry(session, candidate.url, timeout=45, verify=completed_ca_bundle(HOST, session))
         soup = BeautifulSoup(r.text, "html.parser")
         main = soup.select_one("article") or soup.select_one("main") or soup
         text = f"{candidate.title}\n\n{_text(str(main))}"
     if len(text) < 200:
         raise CollectorError(f"ANRE post yielded too little text: {candidate.url}")
     return text[:MAX_CONTENT_CHARS]
+
+
+MAX_ARCHIVE_PAGES = 60
+
+
+def discover_archive(session, start, end):
+    """Every kept item published from `start` to `end`: the same two feeds,
+    read page by page (WordPress serves older posts at ?paged=N) until a page's
+    oldest item is before `start` or the feed runs out."""
+    import time
+    found: dict[str, Candidate] = {}
+    lo, hi = str(start)[:10], str(end)[:10]        # backfill.py passes ISO strings
+    for feed in FEEDS:
+        for page in range(1, MAX_ARCHIVE_PAGES + 1):
+            try:
+                seen, oldest = _read_feed(session, feed if page == 1 else f"{feed}?paged={page}", found)
+            except CollectorError as exc:
+                if page > 1 and "404" in str(exc):      # past the last page
+                    break
+                raise
+            except ET.ParseError:
+                break
+            if not seen or (oldest and oldest < lo):
+                break
+            time.sleep(1.0)
+    items = [c for c in found.values() if c.publication_date and lo <= c.publication_date <= hi]
+    return " + ".join(FEEDS), sorted(items, key=lambda c: c.publication_date)
+
