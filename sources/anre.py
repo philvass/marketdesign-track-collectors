@@ -54,9 +54,28 @@ _NS = {"content": "http://purl.org/rss/1.0/modules/content/"}
 _OTHER_CATEGORY = {"gaze naturale", "energie termica", "instalatori", "electricieni"}
 _DROP = re.compile(
     r"examen|sesiune\w* (?:toamna|primavara|primăvara)|instalator|electrician|sume decontate|"
-    r"retrage licen|gaze naturale|energi\w+ termic|"
+    r"retrage\w* licen|gaze naturale|energi\w+ termic|"
     # the regulator's own purchases and housekeeping, seen in the 2026 archive
-    r"subscrip[tț]ii|firewal|medicina muncii|buletin informativ|achizi[tț]i\w+ (?:public|direct)", re.I)
+    r"subscrip[tț]ii|firewal|medicina muncii|buletin informativ|^(?:anun[tțţ] )?achizi[tțţ]i|consultarea pie[tțţ]ei|^servicii |"
+    # agendas, reporting reminders and notices with no rule in them
+    r"[sșş]edin[tțţ]a\w* (?:extraordinar[aă] )?a? ?comitetului|lista coduri|indisponibil|tentativ\w+ de fraud|"
+    r"^inform\w+ (?:privind|cu privire)|^anun[tțţ] privind (?:raportarea|[iî]ntocmirea)|"
+    r"organizarea (?:dezbaterii|[iî]nt[aâ]lnirii)|hidrogen|cooperarea|parteneriat|ac[tțţ]iuni de control", re.I)
+
+# The backfill is deliberately narrower than the live run (27 Dec 2026: Romania is
+# not where European market design is decided, so only what bears on the market's
+# rules is sent): connection and licensing, flexibility, prosumers and energy
+# communities, network tariffs and the transmission plan, the market operator and
+# organised markets, supplier of last resort, smart metering and meter data.
+_ARCHIVE_KEEP = re.compile(
+    r"racord|licen[tțţ]|flexibilit|prosumator|comunit[aă][tțţ]\w+ de energie|"
+    r"tarif\w* de transport|servicii\w* de sistem|re[tțţ]elei electrice de transport|transelectrica|"
+    r"operatorul\w* desemnat|pie[tțţ]\w+ organizate|participare la pie[tțţ]|ultim[aă] instan[tțţ][aă]|"
+    r"contoare|garan[tțţ]iei financiare|surselor de energie distribuite|compensare cantitativ", re.I)
+
+# The power exchange's full name contains "gaze naturale"; it must not make a
+# text about the electricity forward market look like a gas text.
+_OPCOM = re.compile(r"operatorul pie[tțţ]ei de energie electric[aă] [sșş]i de gaze naturale", re.I)
 
 _BODY: dict[str, str] = {}
 
@@ -94,7 +113,7 @@ def _read_feed(session, url, found) -> tuple[int, str | None]:
         cats = {(c.text or "").strip().lower() for c in item.findall("category")}
         if cats & _OTHER_CATEGORY and "energie electrica" not in cats:
             continue
-        if _DROP.search(title) and "energie electrica" not in cats:
+        if _DROP.search(_OPCOM.sub("", title)) and "energie electrica" not in cats:
             continue
         sid = f"anre-{post.group(1)}"
         if sid in found:
@@ -163,6 +182,7 @@ def discover_archive(session, start, end):
             if not seen or (oldest and oldest < lo):
                 break
             time.sleep(1.0)
-    items = [c for c in found.values() if c.publication_date and lo <= c.publication_date <= hi]
+    items = [c for c in found.values() if c.publication_date and lo <= c.publication_date <= hi
+             and _ARCHIVE_KEEP.search(c.title)]
     return " + ".join(FEEDS), sorted(items, key=lambda c: c.publication_date)
 
